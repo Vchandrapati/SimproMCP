@@ -160,6 +160,7 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
                 const found = state.sections.find((candidate) => candidate.ID === entry.ID);
                 if (!found) return { status: 404, headers: { "Batch-ID": index } };
                 if (entry.DisplayOrder !== undefined) found.DisplayOrder = entry.DisplayOrder;
+                if (entry.Name !== undefined) found.Name = entry.Name;
                 return { status: 204, headers: { "Batch-ID": index, "Resource-ID": entry.ID } };
             });
             return reply(200, results);
@@ -192,6 +193,7 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
             writes++;
             held = false;
             if (body?.CostCenter) found.CostCenter = { ID: body.CostCenter, Name: "Changed" };
+            if (body?.Name !== undefined) found.Name = body.Name;
             if (body?.DisplayOrder !== undefined) {
                 // Simpro renumbers the other cost centres in the section.
                 const order = state.costCentres

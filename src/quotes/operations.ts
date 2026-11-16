@@ -100,6 +100,16 @@ export const Operation = z.discriminatedUnion("op", [
         position: z.number().int().min(1).max(10_000).describe("1 is the top of the quote."),
     }),
     z.object({
+        op: z.literal("rename_section"),
+        sectionId: Id,
+        name: z.string().trim().min(1).max(200),
+    }),
+    z.object({
+        op: z.literal("rename_cost_centre"),
+        costCentreId: Id,
+        name: z.string().trim().min(1).max(200),
+    }),
+    z.object({
         op: z.literal("move_cost_centre"),
         costCentreId: Id,
         position: z.number().int().min(1).max(10_000).describe("Position within its section. 1 is the top."),

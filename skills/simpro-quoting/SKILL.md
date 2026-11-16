@@ -80,6 +80,7 @@ If existing lines are out of order, leave them alone unless asked, and mention i
 - **Existing cost centre:** new lines go in a plan first. Once it's applied, read the quote again for the new line IDs, then send a second plan using `move_line`. Each plan needs its own approval, so tell the user up front that two steps are coming.
 - **Moving:** `move_line` works on catalogue items, one-offs and service fees. Simpro renumbers the other lines, and positions count only those lines, not labour.
 - **Sections and cost centres:** `move_section` moves a section within the quote, and `move_cost_centre` moves a cost centre within its section. Positions start at 1 at the top. Put them in a plan of their own, because they can't be mixed with adding sections or cost centres.
+- **Renaming:** `rename_section` and `rename_cost_centre` change a name only. They can share a plan with any other change.
 - **Labour can't be moved.** Simpro's API gives labour lines no position and returns them in the order they were created. Add them in the listed order. If a new labour line belongs above existing ones, tell the user it needs moving by hand in Simpro.
 
 ## Pricing

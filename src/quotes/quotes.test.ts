@@ -497,3 +497,30 @@ test("release_quote_lock never releases a lock a person holds", async () => {
     assert.match(result.message, /Shaun Peffer/);
     assert.equal(fake.state.lockedBy, "Shaun Peffer");
 });
+
+test("rename_cost_centre renames one cost centre and checks the new name", async () => {
+    const { fake } = withOrder();
+    const planned = await plan(fake, [{ op: "rename_cost_centre", costCentreId: CC + 2, name: "Installation Labour" }]);
+    assert.deepEqual(planned.changes[0].before, { name: "Labour" });
+    const result = await apply(fake, planned.planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.equal(fake.state.costCentres.find((row) => row.ID === CC + 2)?.Name, "Installation Labour");
+    assert.equal(fake.state.costCentres.find((row) => row.ID === CC + 2)?.CostCenter.ID, 44, "the type is unchanged");
+});
+
+test("rename_section uses the bulk section endpoint and checks the new name", async () => {
+    const { fake } = withOrder();
+    const planned = await plan(fake, [{ op: "rename_section", sectionId: S + 100, name: "Boardroom" }]);
+    fake.calls.length = 0;
+    const result = await apply(fake, planned.planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.deepEqual(fake.calls.filter((call) => call.startsWith("PATCH")), [`PATCH quotes/${Q}/sections/multiple/`]);
+    assert.equal(fake.state.sections.find((row) => row.ID === S + 100)?.Name, "Boardroom");
+});
+
+test("renames are refused for unknown IDs, the same name, or a blank name", async () => {
+    const { fake } = withOrder();
+    await assert.rejects(plan(fake, [{ op: "rename_section", sectionId: S + 100, name: "Second" }]), /already called/);
+    await assert.rejects(plan(fake, [{ op: "rename_cost_centre", costCentreId: 999, name: "X" }]), /isn't on quote/);
+    assert.throws(() => OperationList.parse([{ op: "rename_section", sectionId: S, name: "   " }]));
+});

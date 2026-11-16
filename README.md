@@ -24,6 +24,7 @@ An MCP server that lets an AI client read and edit Simpro quotes. It doesn't cha
 - `set_cost_centre_type`
 - `move_line`, except for labour
 - `move_section` and `move_cost_centre`, which can't be in the same plan as new sections or cost centres
+- `rename_section` and `rename_cost_centre`
 
 ## How changes are kept safe
 
@@ -56,6 +57,7 @@ These were confirmed on 16 November 2026:
 - The response has one result per line, in the order sent. Each line is applied on its own, so a bad line fails while the others are written. Apply reports each line and stops after any failure.
 - Lines are added in the order sent, and a bulk write drops the lock like a single write.
 - A lock belongs to the Simpro login, not the request that took it, so a lock left by a request that was cut off can be released later. Releasing when nothing is held returns 422 "Must acquire the lock". `release_quote_lock` relies on this, and is recorded in the audit log.
+- Renaming a section or cost centre works and appears in the quote log, unlike moves. Section renames go through `sections/multiple/`, so a single section's PATCH stays blocked.
 - Moving a cost centre to a position makes Simpro renumber the others in its section.
 - Setting one section's position is accepted with a 204 but ignored. Sections only move when every section's position is sent together to `sections/multiple/`, so `move_section` does that and checks the order afterwards.
 - Simpro recalculates the markup from the rounded sell price when a line is saved. For example, a 0.75 cost at 50% markup became 50.67% when its qty was set to 0.

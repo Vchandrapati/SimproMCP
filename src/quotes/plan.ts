@@ -22,6 +22,7 @@ export type Expected = Partial<{
     typeId: number;
     /** IDs top to bottom, for section and cost centre moves. */
     order: number[];
+    name: string;
 }>;
 
 /** Where a step writes. Refs are resolved at apply time, once new records have IDs. */
@@ -32,7 +33,8 @@ export type StepTarget =
     | { kind: "line"; lineType: LineType; sectionId: number; costCentreId: number; lineId: number }
     | { kind: "cost_centre"; sectionId: number; costCentreId: number }
     | { kind: "cost_centre_order"; sectionId: number; costCentreId: number }
-    | { kind: "section_order" };
+    | { kind: "section_order" }
+    | { kind: "section_name"; sectionId: number };
 
 export type PlanStep = {
     label: string;
@@ -352,6 +354,31 @@ async function planOperation(op: Operation, context: Context): Promise<{ step: P
                     after: { order: order.map(name) },
                     warnings: ["Moves aren't recorded in the quote log, so note the old position if you may want it back."],
                 },
+            };
+        }
+        case "rename_section": {
+            const section = context.quote.sections.find((candidate) => candidate.sectionId === op.sectionId);
+            if (!section) throw new PlanRefused(`Section ${op.sectionId} isn't on quote ${context.quote.quoteId}.`);
+            if (section.name === op.name) throw new PlanRefused(`The section is already called "${op.name}".`);
+            const label = `Rename section "${section.name || "(unnamed section)"}" to "${op.name}"`;
+            return {
+                step: { label, target: { kind: "section_name", sectionId: op.sectionId }, body: { Name: op.name }, expect: { name: op.name } },
+                preview: { action: label, before: { name: section.name }, after: { name: op.name }, warnings: [] },
+            };
+        }
+        case "rename_cost_centre": {
+            const found = findCostCentre(context.quote, op.costCentreId);
+            if (!found) throw new PlanRefused(`Cost centre ${op.costCentreId} isn't on quote ${context.quote.quoteId}.`);
+            if (found.centre.name === op.name) throw new PlanRefused(`The cost centre is already called "${op.name}".`);
+            const label = `Rename cost centre "${found.centre.name}" to "${op.name}"`;
+            return {
+                step: {
+                    label,
+                    target: { kind: "cost_centre", sectionId: found.section.sectionId, costCentreId: op.costCentreId },
+                    body: { Name: op.name },
+                    expect: { name: op.name },
+                },
+                preview: { action: label, before: { name: found.centre.name }, after: { name: op.name }, warnings: [] },
             };
         }
         case "move_cost_centre": {

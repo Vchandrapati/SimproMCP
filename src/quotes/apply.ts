@@ -37,7 +37,7 @@ function mismatches(expect: Expected, actual: Record<string, unknown>): string[]
     const problems: string[] = [];
     for (const [key, wanted] of Object.entries(expect)) {
         const got = actual[key];
-        if (Array.isArray(wanted)) {
+        if (Array.isArray(wanted) || typeof wanted === "string") {
             if (JSON.stringify(got) !== JSON.stringify(wanted)) problems.push(`${key} is ${JSON.stringify(got)}, expected ${JSON.stringify(wanted)}`);
             continue;
         }
@@ -96,6 +96,14 @@ async function runStep(client: SimproClient, quoteId: number, step: PlanStep, cr
             const base = `quotes/${quoteId}/sections/${target.sectionId}/costCenters/`;
             await write(() => client.patch(`${base}${target.costCentreId}`, step.body));
             return { actual: { order: await orderOf(client, base) } };
+        }
+        case "section_name": {
+            // The bulk section endpoint is already allowed for moves, so renames use it too.
+            const results = await write(() => client.patch<{ status: number }[]>(`quotes/${quoteId}/sections/multiple/`, [{ ID: target.sectionId, ...step.body }]));
+            const failed = (Array.isArray(results) ? results : []).filter((item) => item.status < 200 || item.status >= 300);
+            if (failed.length > 0) throw new Error("Simpro refused the new section name.");
+            const rows = await client.getAll<{ ID: number; Name?: string }>(`quotes/${quoteId}/sections/`, { columns: "ID,Name" });
+            return { actual: { name: rows.find((row) => Number(row.ID) === target.sectionId)?.Name } };
         }
         case "section_order": {
             const results = await write(() => client.patch<{ status: number }[]>(`quotes/${quoteId}/sections/multiple/`, step.body.order));
