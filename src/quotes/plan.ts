@@ -3,7 +3,7 @@ import type { SimproClient } from "../simpro/client.ts";
 import { readQuoteLog, restorableQty, type LogEntry } from "./history.ts";
 import type { Operation } from "./operations.ts";
 import { PLAN_LIFETIME_MS, signPlan } from "./planToken.ts";
-import { findCostCentre, findLine, readQuote, round, type Line, type LineType, type QuoteView } from "./read.ts";
+import { findCostCentre, findLine, readQuote, round, type Line, type LineType, type QuoteView, type ReadScope } from "./read.ts";
 
 export class PlanRefused extends Error {
     constructor(message: string) {
@@ -384,6 +384,17 @@ export function refuseUneditable(quote: QuoteView) {
     }
 }
 
+/** The existing cost centres and lines the operations touch, so only those are read in detail. */
+export function scopeFor(operations: Operation[]): ReadScope {
+    const costCentreIds: number[] = [];
+    const lines: { lineType: LineType; lineId: number }[] = [];
+    for (const op of operations) {
+        if ("costCentreId" in op && op.costCentreId !== undefined) costCentreIds.push(op.costCentreId);
+        if ("lineId" in op) lines.push({ lineType: op.lineType, lineId: op.lineId });
+    }
+    return { costCentreIds, lines };
+}
+
 export async function planQuoteChanges(
     client: SimproClient,
     quoteId: number,
@@ -392,7 +403,7 @@ export async function planQuoteChanges(
     secret: string,
     now = Date.now(),
 ): Promise<PlanResult> {
-    const quote = await readQuote(client, quoteId);
+    const quote = await readQuote(client, quoteId, scopeFor(operations));
     refuseUneditable(quote);
 
     const needsTypes = operations.some((op) => op.op === "add_cost_centre" || op.op === "set_cost_centre_type");
@@ -423,7 +434,7 @@ export async function planQuoteChanges(
 
     const expiresAt = now + PLAN_LIFETIME_MS;
     return {
-        planToken: signPlan({ version: 1, planId: randomUUID(), quoteId, fingerprint: quote.fingerprint, createdBy, expiresAt, steps }, secret),
+        planToken: signPlan({ version: 2, planId: randomUUID(), quoteId, costCentreIds: quote.scope ?? [], fingerprint: quote.fingerprint, createdBy, expiresAt, steps }, secret),
         quoteId,
         quoteName: quote.name,
         expiresAt: new Date(expiresAt).toISOString(),

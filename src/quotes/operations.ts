@@ -98,6 +98,6 @@ export const Operation = z.discriminatedUnion("op", [
 
 export type Operation = z.infer<typeof Operation>;
 
-export const MAX_OPERATIONS = 25;
+export const MAX_OPERATIONS = 60;
 
 export const OperationList = z.array(Operation).min(1).max(MAX_OPERATIONS);

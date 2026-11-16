@@ -14,7 +14,7 @@ The structure and order rules below come directly from Complete AV and are the c
 1. **Read first.** Call `get_quote` and `list_lookups` before planning, every time. IDs come from these results, and the quote may have changed since you last saw it.
 2. **Find each item.** Call `search_catalogue` and confirm the match. Use a one-off only for something not in the catalogue, because each one leaves an archived catalogue record behind.
 3. **Ask rather than guess** when the room, product, hours, cost or markup isn't clear.
-4. **Plan.** Call `plan_quote_changes`, with at most 25 operations per plan.
+4. **Plan.** Call `plan_quote_changes`, with at most 60 operations per plan.
 5. **Show the plan.** List each line in its final order, with its name, qty, cost, markup and sell price, then the warnings and totals.
 6. **Apply only after approval of that plan.** Approval doesn't carry over to a later plan. If apply reports the quote changed, read it again and plan again.
 7. **Report what happened.** If apply stops partway, say which steps were written. If someone has the quote open, ask them to close it, then plan again from a fresh read.

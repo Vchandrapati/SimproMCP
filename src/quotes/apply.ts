@@ -102,7 +102,7 @@ export async function applyQuotePlan(
     const plan = verifyPlan(planToken, secret, now);
     if (plan.createdBy !== requestedBy) throw new PlanRefused("This plan was created by a different user.");
 
-    const current = await readQuote(client, plan.quoteId);
+    const current = await readQuote(client, plan.quoteId, { costCentreIds: plan.costCentreIds });
     refuseUneditable(current);
     if (current.fingerprint !== plan.fingerprint) {
         throw new PlanRefused(`Quote ${plan.quoteId} has changed since this plan was made, so nothing was written. Read it again and create a new plan.`);

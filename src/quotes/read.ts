@@ -55,6 +55,8 @@ export type QuoteView = {
         nettMarginPercent: number;
     };
     sections: Section[];
+    /** Cost centre IDs read in detail, or null when the whole quote was read. */
+    scope: number[] | null;
     /** Hash of the content, ignoring modified times, used to spot changes between plan and apply. */
     fingerprint: string;
 };
@@ -204,22 +206,58 @@ export async function mapLimit<T, R>(items: T[], limit: number, work: (item: T) 
     return results;
 }
 
+/** Limits a read to some cost centres: those named, plus those holding the named lines. */
+export type ReadScope = {
+    costCentreIds?: number[];
+    lines?: { lineType: LineType; lineId: number }[];
+};
+
 /**
  * Reads a quote with full line detail. display=all leaves out one-off costs, display
- * order and cost centre types, so cost centres are read per section and lines per cost
- * centre and type, using list endpoints with explicit columns.
+ * order and cost centre types, so cost centres and lines are read separately, using list
+ * endpoints with explicit columns.
+ *
+ * With a scope, only the cost centres in it are read in detail and returned, so plans on a
+ * large quote stay fast. Sections are always all returned. The fingerprint still covers the
+ * whole overview, which includes every line's qty and price, so a change anywhere on the
+ * quote is still noticed between plan and apply.
  */
-export async function readQuote(client: SimproClient, quoteId: number): Promise<QuoteView> {
+export async function readQuote(client: SimproClient, quoteId: number, scope?: ReadScope): Promise<QuoteView> {
     const raw = await client.get<Raw>(`quotes/${quoteId}`, { display: "all" });
     const rawSections = (raw.Sections ?? []) as Raw[];
 
-    const centreLists = await mapLimit(rawSections, READ_CONCURRENCY, (rawSection) =>
-        client.getAll<Raw>(`quotes/${quoteId}/sections/${rawSection.ID}/costCenters/`, { columns: CENTRE_COLUMNS }));
+    let wanted: Set<number> | null = null;
+    if (scope) {
+        wanted = new Set(scope.costCentreIds ?? []);
+        const lineKeys = new Set((scope.lines ?? []).map((line) => `${line.lineType}:${line.lineId}`));
+        for (const rawSection of rawSections) {
+            for (const rawCentre of (rawSection.CostCenters ?? []) as Raw[]) {
+                for (const [key, lineType] of Object.entries(ITEM_KEYS)) {
+                    if (((rawCentre.Items?.[key] ?? []) as Raw[]).some((item) => lineKeys.has(`${lineType}:${item.ID}`))) wanted.add(Number(rawCentre.ID));
+                }
+            }
+        }
+    }
+    const included = (rawCentre: Raw) => wanted === null || wanted.has(Number(rawCentre.ID));
+
+    // A full read lists cost centres per section; a scoped one reads just the ones it needs.
+    const centreDetail = new Map<number, Raw>();
+    if (wanted === null) {
+        const lists = await mapLimit(rawSections, READ_CONCURRENCY, (rawSection) =>
+            client.getAll<Raw>(`quotes/${quoteId}/sections/${rawSection.ID}/costCenters/`, { columns: CENTRE_COLUMNS }));
+        for (const row of lists.flat()) centreDetail.set(Number(row.ID), row);
+    } else {
+        const targets = rawSections.flatMap((rawSection) =>
+            ((rawSection.CostCenters ?? []) as Raw[]).filter(included).map((rawCentre) => ({ sectionId: rawSection.ID, centreId: rawCentre.ID })));
+        const rows = await mapLimit(targets, READ_CONCURRENCY, (target) =>
+            client.get<Raw>(`quotes/${quoteId}/sections/${target.sectionId}/costCenters/${target.centreId}`));
+        for (const row of rows) centreDetail.set(Number(row.ID), row);
+    }
 
     type Job = { sectionId: number; centreId: number; lineType: LineType; ids: number[] };
     const jobs: Job[] = [];
     for (const rawSection of rawSections) {
-        for (const rawCentre of (rawSection.CostCenters ?? []) as Raw[]) {
+        for (const rawCentre of ((rawSection.CostCenters ?? []) as Raw[]).filter(included)) {
             for (const [key, lineType] of Object.entries(ITEM_KEYS)) {
                 const ids = ((rawCentre.Items?.[key] ?? []) as Raw[]).map((item) => Number(item.ID));
                 if (ids.length > 0) jobs.push({ sectionId: rawSection.ID, centreId: rawCentre.ID, lineType, ids });
@@ -236,10 +274,9 @@ export async function readQuote(client: SimproClient, quoteId: number): Promise<
 
     const sections: Section[] = [];
     const detailed: unknown[] = [];
-    rawSections.forEach((rawSection, sectionIndex) => {
-        const centreDetail = new Map(centreLists[sectionIndex].map((row) => [Number(row.ID), row]));
+    for (const rawSection of rawSections) {
         const costCentres: CostCentre[] = [];
-        for (const rawCentre of (rawSection.CostCenters ?? []) as Raw[]) {
+        for (const rawCentre of ((rawSection.CostCenters ?? []) as Raw[]).filter(included)) {
             const centre = centreDetail.get(Number(rawCentre.ID));
             if (!centre) throw new Error(`Cost centre ${rawCentre.ID} is missing from section ${rawSection.ID}'s list.`);
             detailed.push({ ItemsLocked: centre.ItemsLocked, Type: centre.CostCenter, Id: centre.ID });
@@ -262,7 +299,7 @@ export async function readQuote(client: SimproClient, quoteId: number): Promise<
             });
         }
         sections.push({ sectionId: Number(rawSection.ID), name: rawSection.Name ?? "", costCentres });
-    });
+    }
 
     return {
         quoteId,
@@ -274,6 +311,7 @@ export async function readQuote(client: SimproClient, quoteId: number): Promise<
         jobNo: raw.JobNo ?? null,
         totals: totalsFrom(raw),
         sections,
+        scope: wanted === null ? null : [...wanted].sort((x, y) => x - y),
         fingerprint: fingerprint({ raw, detailed }),
     };
 }

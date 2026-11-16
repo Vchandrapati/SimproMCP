@@ -6,9 +6,11 @@ import type { PlanStep } from "./plan.ts";
  * and applying, and a caller can't alter what was shown before it runs.
  */
 export type SignedPlan = {
-    version: 1;
+    version: 2;
     planId: string;
     quoteId: number;
+    /** Cost centres read in detail at planning, so apply reads the same ones to compare. */
+    costCentreIds: number[];
     fingerprint: string;
     createdBy: string;
     expiresAt: number;
@@ -35,7 +37,7 @@ export function verifyPlan(token: string, secret: string, now = Date.now()): Sig
         throw new Error("This plan token's signature is invalid, so it was not created by this server or has been altered.");
     }
     const plan = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as SignedPlan;
-    if (plan.version !== 1) throw new Error("This plan token uses an unsupported version.");
+    if (plan.version !== 2) throw new Error("This plan was made by an older version of this server. Create a new one with plan_quote_changes.");
     if (now > plan.expiresAt) throw new Error("This plan has expired. Create a new one with plan_quote_changes.");
     return plan;
 }

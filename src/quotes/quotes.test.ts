@@ -241,7 +241,7 @@ test("a plan can't be applied by another person", async () => {
 });
 
 test("plan tokens reject tampering, the wrong secret and expiry", () => {
-    const plan1 = { version: 1 as const, planId: "p", quoteId: Q, fingerprint: "f", createdBy: "V", expiresAt: 1000, steps: [] };
+    const plan1 = { version: 2 as const, planId: "p", quoteId: Q, costCentreIds: [], fingerprint: "f", createdBy: "V", expiresAt: 1000, steps: [] };
     const token = signPlan(plan1, SECRET);
     assert.equal(verifyPlan(token, SECRET, 500).quoteId, Q);
     assert.throws(() => verifyPlan(token, "other-secret-other-secret-other-secret", 500), /signature/);
@@ -296,4 +296,37 @@ test("a failed write releases the lock, and apply reads only the totals afterwar
     const writes = fake.calls.filter((call) => !call.startsWith("GET")).map((call) => call.split(" ")[0]);
     assert.deepEqual(writes, ["POST", "PATCH", "DELETE"]);
     assert.equal(fake.calls.at(-1), `GET quotes/${Q}`, "only the quote header is read afterwards");
+});
+
+/** A second cost centre in the same section, with one catalogue line, that plans below don't touch. */
+function withOtherCentre() {
+    const fake = fakeSimpro(standard());
+    const OTHER = CC + 1;
+    fake.state.costCentres.push({ ID: OTHER, SectionID: S, Name: "Other", CostCenter: { ID: 44, Name: "Corporate" }, ItemsLocked: false });
+    fake.state.lines[`${OTHER}:catalogs`] = [catalogueLine(50, 1)];
+    return { fake, OTHER };
+}
+
+test("plans and applies read only the cost centres they touch", async () => {
+    const { fake, OTHER } = withOtherCentre();
+    const { planToken } = await plan(fake, [{ op: "update_line", lineType: "catalogs", lineId: 1, qty: 5 }]);
+    assert.ok(!fake.calls.some((call) => call.includes(`costCenters/${OTHER}`)), "planning doesn't read the other cost centre");
+    fake.calls.length = 0;
+    const result = await apply(fake, planToken);
+    assert.equal(result.status, "complete");
+    assert.ok(!fake.calls.some((call) => call.includes(`costCenters/${OTHER}`)), "applying doesn't read the other cost centre");
+});
+
+test("a change in a cost centre the plan doesn't touch still blocks apply", async () => {
+    const { fake, OTHER } = withOtherCentre();
+    const { planToken } = await plan(fake, [{ op: "update_line", lineType: "catalogs", lineId: 1, qty: 5 }]);
+    fake.state.lines[`${OTHER}:catalogs`][0].Total.Qty = 9;
+    await assert.rejects(apply(fake, planToken), /changed since/);
+    assert.ok(!fake.calls.some((call) => call.startsWith("PATCH")));
+});
+
+test("a plan can hold up to 60 operations", () => {
+    const op = { op: "remove_line", lineType: "catalogs", lineId: 1 };
+    assert.equal(OperationList.parse(Array(60).fill(op)).length, 60);
+    assert.throws(() => OperationList.parse(Array(61).fill(op)));
 });
