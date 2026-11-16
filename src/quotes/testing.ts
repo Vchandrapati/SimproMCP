@@ -9,6 +9,8 @@ export const S = 10;
 export const CC = 20;
 export const NEW_S = 11;
 export const NEW_CC = 21;
+/** A catalogue ID the fake rejects inside bulk writes, like Simpro does for a missing item. */
+export const BAD_CATALOG = 999_999_999;
 
 const TYPE_KEYS: Record<string, string> = {
     catalogs: "Catalogs",
@@ -175,6 +177,31 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
             held = false;
             if (body?.CostCenter) found.CostCenter = { ID: body.CostCenter, Name: "Changed" };
             return reply(204);
+        }
+        // Bulk writes behave as tested live: one result per line, each line applied on its own.
+        const bulk = path.match(new RegExp(`^quotes/${Q}/sections/\\d+/costCenters/(\\d+)/(\\w+)/multiple/$`));
+        if (bulk && (method === "POST" || method === "PATCH")) {
+            writes++;
+            held = false;
+            const owner = Number(bulk[1]);
+            const type = bulk[2];
+            const list = (state.lines[owner === CC ? type : `${owner}:${type}`] ??= []);
+            const results = ((body ?? []) as unknown as Raw[]).map((entry, index) => {
+                if (method === "POST") {
+                    if (entry.Catalog === BAD_CATALOG) {
+                        return { status: 422, headers: { "Batch-ID": index }, body: JSON.stringify({ errors: [{ path: "/Catalog", message: "Catalog item not found.", value: BAD_CATALOG }] }) };
+                    }
+                    const made = applyBody(type, { ID: 9000 + list.length, DisplayOrder: list.length + 1 }, entry);
+                    list.push(made);
+                    return { status: 201, headers: { "Batch-ID": index, "Resource-ID": made.ID }, body: null };
+                }
+                const { ID, ...changes } = entry;
+                const line = list.find((candidate) => candidate.ID === ID);
+                if (!line) return { status: 404, headers: { "Batch-ID": index }, body: JSON.stringify({ errors: [{ message: "not found" }] }) };
+                applyBody(type, line, state.corruptWrites ? { Total: { Qty: 777 } } : changes);
+                return { status: 204, headers: { "Batch-ID": index, "Resource-ID": ID }, body: null };
+            });
+            return reply(200, results);
         }
         const item = path.match(new RegExp(`^quotes/${Q}/sections/\\d+/costCenters/(\\d+)/(\\w+)/(\\d+)?$|^quotes/${Q}/sections/\\d+/costCenters/(\\d+)/(\\w+)/(\\d+)$`));
         if (item) {

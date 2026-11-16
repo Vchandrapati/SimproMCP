@@ -128,8 +128,8 @@ export class SimproClient {
         return this.json<T>(await this.send("POST", path, undefined, body), path);
     }
 
-    async patch(path: string, body: unknown): Promise<void> {
-        await this.json<void>(await this.send("PATCH", path, undefined, body), path);
+    async patch<T = void>(path: string, body: unknown): Promise<T> {
+        return this.json<T>(await this.send("PATCH", path, undefined, body), path);
     }
 
     async delete(path: string): Promise<void> {

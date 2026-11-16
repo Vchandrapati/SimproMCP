@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyQuotePlan } from "./apply.ts";
+import { applyQuotePlan, BULK_SIZE, groupSteps } from "./apply.ts";
 import { latestQtyChange, restorableQty, type LogEntry } from "./history.ts";
 import { OperationList } from "./operations.ts";
 import { marginToMarkup, PlanRefused, planQuoteChanges } from "./plan.ts";
 import { signPlan, verifyPlan } from "./planToken.ts";
 import { mapLimit, normaliseLine, readQuote, type Line } from "./read.ts";
-import { CC, NEW_CC, NEW_S, Q, S, SECRET, catalogueLine, fakeSimpro, feeLine, labourLine, memoryAudit, oneOffLine } from "./testing.ts";
+import { BAD_CATALOG, CC, NEW_CC, NEW_S, Q, S, SECRET, catalogueLine, fakeSimpro, feeLine, labourLine, memoryAudit, oneOffLine } from "./testing.ts";
 
 const standard = () => ({
     catalogs: [catalogueLine(1, 2)],
@@ -329,4 +329,76 @@ test("a plan can hold up to 60 operations", () => {
     const op = { op: "remove_line", lineType: "catalogs", lineId: 1 };
     assert.equal(OperationList.parse(Array(60).fill(op)).length, 60);
     assert.throws(() => OperationList.parse(Array(61).fill(op)));
+});
+
+test("consecutive adds to one cost centre share a bulk request, and a lone change uses the single path", async () => {
+    const fake = fakeSimpro(standard());
+    const adds = [40020, 40021, 40022].map((catalogId, i) => ({ op: "add_catalogue_item", costCentreId: CC, catalogId, qty: i + 1, cost: 10, markupPercent: 50 }));
+    const { planToken } = await plan(fake, [
+        ...adds,
+        { op: "update_line", lineType: "catalogs", lineId: 1, qty: 5 },
+        { op: "update_line", lineType: "oneOffs", lineId: 2, qty: 4 },
+    ]);
+    fake.calls.length = 0;
+    const result = await apply(fake, planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.equal(result.results.length, 5);
+    assert.ok(result.results.every((step) => step.status === "done"));
+    const writes = fake.calls.filter((call) => !call.startsWith("GET") && !call.includes("/lock/"));
+    assert.deepEqual(writes, [
+        `POST quotes/${Q}/sections/${S}/costCenters/${CC}/catalogs/multiple/`,
+        `PATCH quotes/${Q}/sections/${S}/costCenters/${CC}/catalogs/1`,
+        `PATCH quotes/${Q}/sections/${S}/costCenters/${CC}/oneOffs/2`,
+    ]);
+    const added = fake.state.lines.catalogs.slice(-3);
+    assert.deepEqual(added.map((line) => line.Total.Qty), [1, 2, 3], "lines land in plan order");
+});
+
+test("a bad line in a bulk write is reported, the rest stay written, and later steps don't run", async () => {
+    const fake = fakeSimpro(standard());
+    const { planToken } = await plan(fake, [
+        { op: "add_catalogue_item", costCentreId: CC, catalogId: 40020, qty: 1, cost: 10, markupPercent: 50 },
+        { op: "add_catalogue_item", costCentreId: CC, catalogId: BAD_CATALOG, qty: 2, cost: 10, markupPercent: 50 },
+        { op: "add_catalogue_item", costCentreId: CC, catalogId: 40022, qty: 3, cost: 10, markupPercent: 50 },
+        { op: "update_line", lineType: "oneOffs", lineId: 2, qty: 4 },
+    ]);
+    const result = await apply(fake, planToken);
+    assert.equal(result.status, "stopped_mismatch");
+    assert.deepEqual(result.results.map((step) => step.status), ["done", "not_written", "done"]);
+    assert.match(result.results[1].problem ?? "", /Catalog item not found/);
+    assert.deepEqual(result.notAttempted.length, 1);
+    assert.match(result.message, /Steps 1-3 were sent together/);
+});
+
+test("steps are grouped by cost centre and type, up to the bulk size, and repeated lines split groups", () => {
+    const line = (lineId: number, costCentreId = CC) => ({ label: "", body: {}, expect: {}, target: { kind: "line" as const, lineType: "catalogs" as const, sectionId: S, costCentreId, lineId } });
+    const sizes = (steps: ReturnType<typeof line>[]) => groupSteps(steps).map((group) => group.length);
+    assert.deepEqual(sizes([line(1), line(2), line(3, CC + 1), line(4)]), [2, 1, 1]);
+    assert.deepEqual(sizes([line(1), line(2), line(1)]), [2, 1]);
+    assert.deepEqual(sizes(Array.from({ length: BULK_SIZE + 5 }, (_, i) => line(i + 1))), [BULK_SIZE, 5]);
+});
+
+test("consecutive removes in one cost centre are one bulk PATCH, checked line by line", async () => {
+    const fake = fakeSimpro({ catalogs: [catalogueLine(1, 2), catalogueLine(5, 3, 12.6, 100, 2)] });
+    const { planToken } = await plan(fake, [
+        { op: "remove_line", lineType: "catalogs", lineId: 1 },
+        { op: "remove_line", lineType: "catalogs", lineId: 5 },
+    ]);
+    fake.calls.length = 0;
+    const result = await apply(fake, planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.deepEqual(fake.calls.filter((call) => call.startsWith("PATCH")), [`PATCH quotes/${Q}/sections/${S}/costCenters/${CC}/catalogs/multiple/`]);
+    assert.deepEqual(fake.state.lines.catalogs.map((line) => line.Total.Qty), [0, 0]);
+});
+
+test("a bulk write whose result differs from the plan stops with a mismatch", async () => {
+    const fake = fakeSimpro({ catalogs: [catalogueLine(1, 2), catalogueLine(5, 3, 12.6, 100, 2)] });
+    const { planToken } = await plan(fake, [
+        { op: "update_line", lineType: "catalogs", lineId: 1, qty: 4 },
+        { op: "update_line", lineType: "catalogs", lineId: 5, qty: 6 },
+    ]);
+    fake.state.corruptWrites = true;
+    const result = await apply(fake, planToken);
+    assert.equal(result.status, "stopped_mismatch");
+    assert.deepEqual(result.results.map((step) => step.status), ["mismatch", "mismatch"]);
 });

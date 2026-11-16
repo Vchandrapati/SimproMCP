@@ -180,7 +180,7 @@ export async function readTotals(client: SimproClient, quoteId: number): Promise
 }
 
 /** Fields each line list must return. Confirmed against live Simpro to match the per-line detail. */
-const LINE_COLUMNS: Record<LineType, string> = {
+export const LINE_COLUMNS: Record<LineType, string> = {
     catalogs: "ID,Catalog,BasePrice,Markup,SellPrice,Total,DisplayOrder",
     prebuilds: "ID,Prebuild,BasePrice,Markup,SellPrice,Total,DisplayOrder",
     oneOffs: "ID,Description,PartNo,EstimatedCost,Markup,SellPrice,Total,DisplayOrder",

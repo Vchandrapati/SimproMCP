@@ -47,6 +47,14 @@ These were confirmed against live quotes in November 2026:
 - Every one-off also creates an archived catalogue record, which stays after the line is removed.
 - Labour lines have no display order.
 
+These were confirmed on 16 November 2026:
+
+- Every line type has a `/multiple/` endpoint that takes an array: POST adds lines and PATCH updates them. Apply sends consecutive changes to the same cost centre and line type together, up to 50 per request.
+- A bulk request takes about as long as a single write (about 2–3 s), whether it carries 1 line or 30.
+- The response has one result per line, in the order sent. Each line is applied on its own, so a bad line fails while the others are written. Apply reports each line and stops after any failure.
+- Lines are added in the order sent, and a bulk write drops the lock like a single write.
+- Simpro recalculates the markup from the rounded sell price when a line is saved. For example, a 0.75 cost at 50% markup became 50.67% when its qty was set to 0.
+
 These haven't been run against live Simpro yet:
 
 - Setting a cost and sell price in the same edit

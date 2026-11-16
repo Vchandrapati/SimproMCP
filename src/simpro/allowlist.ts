@@ -1,7 +1,8 @@
 // The only Simpro requests this server may send. Simpro tokens cannot be scoped
 // (its API team confirms a token has full access to the company), so this list is
 // the real permission boundary. Real deletes are deliberately absent: removing a
-// line sets its qty to 0, and the one DELETE allowed releases a lock.
+// line sets its qty to 0, and the one DELETE allowed releases a lock. PUT on a line
+// list is absent too, because it can replace every line in a cost centre.
 
 const ID = "\\d+";
 const QUOTE = `quotes/${ID}`;
@@ -35,10 +36,12 @@ const RULES: Record<Method, string[]> = {
         `${QUOTE}/sections/`,
         `${SECTION}/costCenters/`,
         `${COST_CENTRE}/${WRITABLE_LINES}/`,
+        `${COST_CENTRE}/${WRITABLE_LINES}/multiple/`,
     ],
     PATCH: [
         COST_CENTRE,
         `${COST_CENTRE}/${WRITABLE_LINES}/${ID}`,
+        `${COST_CENTRE}/${WRITABLE_LINES}/multiple/`,
     ],
     DELETE: [
         `${QUOTE}/lock/`,
