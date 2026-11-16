@@ -39,6 +39,7 @@ const RULES: Record<Method, string[]> = {
         `${COST_CENTRE}/${WRITABLE_LINES}/multiple/`,
     ],
     PATCH: [
+        `${QUOTE}/sections/multiple/`,
         COST_CENTRE,
         `${COST_CENTRE}/${WRITABLE_LINES}/${ID}`,
         `${COST_CENTRE}/${WRITABLE_LINES}/multiple/`,

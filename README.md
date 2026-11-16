@@ -13,6 +13,7 @@ An MCP server that lets an AI client read and edit Simpro quotes. It doesn't cha
 | `list_lookups` | Lists cost centre types, labour types and service fees |
 | `plan_quote_changes` | Shows the effect of changes without writing anything |
 | `apply_quote_plan` | Writes an approved plan to Simpro |
+| `release_quote_lock` | Releases a lock this server left on a quote, so staff can open it again |
 
 `plan_quote_changes` accepts these operations:
 
@@ -22,6 +23,7 @@ An MCP server that lets an AI client read and edit Simpro quotes. It doesn't cha
 - `remove_line`, which sets qty to 0, and `restore_line`, which reads the old qty from Simpro's log
 - `set_cost_centre_type`
 - `move_line`, except for labour
+- `move_section` and `move_cost_centre`, which can't be in the same plan as new sections or cost centres
 
 ## How changes are kept safe
 
@@ -53,6 +55,9 @@ These were confirmed on 16 November 2026:
 - A bulk request takes about as long as a single write (about 2–3 s), whether it carries 1 line or 30.
 - The response has one result per line, in the order sent. Each line is applied on its own, so a bad line fails while the others are written. Apply reports each line and stops after any failure.
 - Lines are added in the order sent, and a bulk write drops the lock like a single write.
+- A lock belongs to the Simpro login, not the request that took it, so a lock left by a request that was cut off can be released later. Releasing when nothing is held returns 422 "Must acquire the lock". `release_quote_lock` relies on this, and is recorded in the audit log.
+- Moving a cost centre to a position makes Simpro renumber the others in its section.
+- Setting one section's position is accepted with a 204 but ignored. Sections only move when every section's position is sent together to `sections/multiple/`, so `move_section` does that and checks the order afterwards.
 - Simpro recalculates the markup from the rounded sell price when a line is saved. For example, a 0.75 cost at 50% markup became 50.67% when its qty was set to 0.
 
 These haven't been run against live Simpro yet:

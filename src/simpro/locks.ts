@@ -23,6 +23,48 @@ export function asBusy(error: unknown): QuoteBusyError | null {
     return null;
 }
 
+export type LockRelease =
+    | { status: "released"; message: string }
+    | { status: "not_locked"; message: string }
+    | { status: "held_by_someone_else"; message: string };
+
+/**
+ * Releases a lock this server's Simpro login left on a quote, for example when a request
+ * was cut off between taking the lock and writing. Confirmed live on 2026-11-16: the lock
+ * belongs to the login, not the request, so a later request can release it.
+ *
+ * It can only release this login's own lock. If nothing is held, it checks whether a
+ * person has the quote open by briefly taking the lock, and releases it straight away.
+ */
+export async function releaseQuoteLock(client: SimproClient, quoteId: number): Promise<LockRelease> {
+    const path = `quotes/${quoteId}/lock/`;
+    const someoneElse = (busy: QuoteBusyError): LockRelease => ({
+        status: "held_by_someone_else",
+        message: `${busy.message} This server can't release a lock held by someone else. They need to close the quote.`,
+    });
+    try {
+        await client.delete(path);
+        return { status: "released", message: `Released a lock this server had left on quote ${quoteId}. Staff can open it again.` };
+    } catch (error) {
+        const busy = asBusy(error);
+        if (busy) return someoneElse(busy);
+        if (!(error instanceof SimproError && error.status === 422 && NOT_HELD.test(error.detail))) throw error;
+    }
+    try {
+        await client.post(path);
+    } catch (error) {
+        const busy = asBusy(error);
+        if (busy) return someoneElse(busy);
+        throw error;
+    }
+    try {
+        await client.delete(path);
+    } catch (error) {
+        if (!lockNotOurs(error)) console.error(`Could not release the check lock on quote ${quoteId}; staff may be blocked`, error);
+    }
+    return { status: "not_locked", message: `This server had no lock on quote ${quoteId}, and nobody else has it open.` };
+}
+
 /**
  * Runs one write under the quote lock. Live testing on 2026-11-05 and 2026-11-06 showed:
  * - every POST, PATCH or DELETE drops the lock, so it must be retaken per write;

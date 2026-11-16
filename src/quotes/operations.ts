@@ -94,6 +94,16 @@ export const Operation = z.discriminatedUnion("op", [
         lineId: Id,
         position: z.number().int().min(1).max(10_000),
     }),
+    z.object({
+        op: z.literal("move_section"),
+        sectionId: Id,
+        position: z.number().int().min(1).max(10_000).describe("1 is the top of the quote."),
+    }),
+    z.object({
+        op: z.literal("move_cost_centre"),
+        costCentreId: Id,
+        position: z.number().int().min(1).max(10_000).describe("Position within its section. 1 is the top."),
+    }),
 ]);
 
 export type Operation = z.infer<typeof Operation>;

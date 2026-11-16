@@ -32,7 +32,14 @@ export type CostCentre = {
     lines: Line[];
 };
 
-export type Section = { sectionId: number; name: string; costCentres: CostCentre[] };
+export type Section = {
+    sectionId: number;
+    name: string;
+    displayOrder: number | null;
+    costCentres: CostCentre[];
+    /** Every cost centre in the section, top to bottom, even when a scoped read leaves some out of costCentres. */
+    costCentreOrder: { costCentreId: number; name: string }[];
+};
 
 export type QuoteView = {
     quoteId: number;
@@ -298,7 +305,16 @@ export async function readQuote(client: SimproClient, quoteId: number, scope?: R
                 lines,
             });
         }
-        sections.push({ sectionId: Number(rawSection.ID), name: rawSection.Name ?? "", costCentres });
+        const costCentreOrder = [...((rawSection.CostCenters ?? []) as Raw[])]
+            .sort((a, b) => Number(a.DisplayOrder ?? 0) - Number(b.DisplayOrder ?? 0))
+            .map((rawCentre) => ({ costCentreId: Number(rawCentre.ID), name: rawCentre.Name ?? "" }));
+        sections.push({
+            sectionId: Number(rawSection.ID),
+            name: rawSection.Name ?? "",
+            displayOrder: typeof rawSection.DisplayOrder === "number" ? rawSection.DisplayOrder : null,
+            costCentres,
+            costCentreOrder,
+        });
     }
 
     return {

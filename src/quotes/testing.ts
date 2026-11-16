@@ -84,8 +84,8 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
         lockedBy: null,
         lockedAfterWrites: null,
         corruptWrites: false,
-        sections: [{ ID: S, Name: "Main" }],
-        costCentres: [{ ID: CC, SectionID: S, Name: "Equipment", CostCenter: { ID: 44, Name: "Corporate" }, ItemsLocked: false }],
+        sections: [{ ID: S, Name: "Main", DisplayOrder: 1 }],
+        costCentres: [{ ID: CC, SectionID: S, Name: "Equipment", CostCenter: { ID: 44, Name: "Corporate" }, ItemsLocked: false, DisplayOrder: 1 }],
     };
     const calls: string[] = [];
     let held = false;
@@ -132,8 +132,10 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
                 Sections: state.sections.map((section) => ({
                     ID: section.ID,
                     Name: section.Name,
+                    DisplayOrder: section.DisplayOrder,
                     CostCenters: state.costCentres.filter((centre) => centre.SectionID === section.ID).map((centre) => ({
                         ID: centre.ID,
+                        DisplayOrder: centre.DisplayOrder,
                         Name: centre.Name,
                         Items: Object.fromEntries(Object.entries(TYPE_KEYS).map(([type, key]) => [
                             key,
@@ -149,10 +151,23 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
         }
 
         const section = path.match(new RegExp(`^quotes/${Q}/sections/$`));
+        if (section && method === "GET") return reply(200, state.sections, { "result-pages": "1" });
+        // As tested live, sections only move when every position is sent together.
+        if (path === `quotes/${Q}/sections/multiple/` && method === "PATCH") {
+            writes++;
+            held = false;
+            const results = ((body ?? []) as unknown as Raw[]).map((entry, index) => {
+                const found = state.sections.find((candidate) => candidate.ID === entry.ID);
+                if (!found) return { status: 404, headers: { "Batch-ID": index } };
+                if (entry.DisplayOrder !== undefined) found.DisplayOrder = entry.DisplayOrder;
+                return { status: 204, headers: { "Batch-ID": index, "Resource-ID": entry.ID } };
+            });
+            return reply(200, results);
+        }
         if (section && method === "POST") {
             writes++;
             held = false;
-            const made = { ID: NEW_S, Name: body?.Name };
+            const made = { ID: NEW_S, Name: body?.Name, DisplayOrder: state.sections.length + 1 };
             state.sections.push(made);
             return reply(201, made);
         }
@@ -160,7 +175,8 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
         if (centres && method === "POST") {
             writes++;
             held = false;
-            const made = { ID: NEW_CC, SectionID: Number(centres[1]), Name: body?.Name, CostCenter: { ID: body?.CostCenter, Name: "New" }, ItemsLocked: false };
+            const siblings = state.costCentres.filter((candidate) => candidate.SectionID === Number(centres[1])).length;
+            const made = { ID: NEW_CC, SectionID: Number(centres[1]), Name: body?.Name, CostCenter: { ID: body?.CostCenter, Name: "New" }, ItemsLocked: false, DisplayOrder: siblings + 1 };
             state.costCentres.push(made);
             return reply(201, made);
         }
@@ -176,6 +192,14 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
             writes++;
             held = false;
             if (body?.CostCenter) found.CostCenter = { ID: body.CostCenter, Name: "Changed" };
+            if (body?.DisplayOrder !== undefined) {
+                // Simpro renumbers the other cost centres in the section.
+                const order = state.costCentres
+                    .filter((candidate) => candidate.SectionID === found.SectionID && candidate !== found)
+                    .sort((a, b) => a.DisplayOrder - b.DisplayOrder);
+                order.splice(body.DisplayOrder - 1, 0, found);
+                order.forEach((candidate, index) => { candidate.DisplayOrder = index + 1; });
+            }
             return reply(204);
         }
         // Bulk writes behave as tested live: one result per line, each line applied on its own.

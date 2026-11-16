@@ -37,6 +37,10 @@ function mismatches(expect: Expected, actual: Record<string, unknown>): string[]
     const problems: string[] = [];
     for (const [key, wanted] of Object.entries(expect)) {
         const got = actual[key];
+        if (Array.isArray(wanted)) {
+            if (JSON.stringify(got) !== JSON.stringify(wanted)) problems.push(`${key} is ${JSON.stringify(got)}, expected ${JSON.stringify(wanted)}`);
+            continue;
+        }
         if (typeof got !== "number" || Math.abs(got - (wanted as number)) > TOLERANCE) {
             problems.push(`${key} is ${String(got)}, expected ${round(wanted as number, 4)}`);
         }
@@ -88,7 +92,24 @@ async function runStep(client: SimproClient, quoteId: number, step: PlanStep, cr
             const after = await client.get<Raw>(path);
             return { actual: { typeId: after.CostCenter?.ID, name: after.Name } };
         }
+        case "cost_centre_order": {
+            const base = `quotes/${quoteId}/sections/${target.sectionId}/costCenters/`;
+            await write(() => client.patch(`${base}${target.costCentreId}`, step.body));
+            return { actual: { order: await orderOf(client, base) } };
+        }
+        case "section_order": {
+            const results = await write(() => client.patch<{ status: number }[]>(`quotes/${quoteId}/sections/multiple/`, step.body.order));
+            const failed = (Array.isArray(results) ? results : []).filter((item) => item.status < 200 || item.status >= 300);
+            if (failed.length > 0) throw new Error(`Simpro refused ${failed.length} of the section positions.`);
+            return { actual: { order: await orderOf(client, `quotes/${quoteId}/sections/`) } };
+        }
     }
+}
+
+/** IDs in a section or cost centre list, top to bottom. */
+async function orderOf(client: SimproClient, listPath: string): Promise<number[]> {
+    const rows = await client.getAll<{ ID: number; DisplayOrder?: number }>(listPath, { columns: "ID,DisplayOrder" });
+    return rows.sort((a, b) => (a.DisplayOrder ?? 0) - (b.DisplayOrder ?? 0)).map((row) => Number(row.ID));
 }
 
 /** Most lines sent in one /multiple/ request. Simpro staff suggest batches of 50 to 100. */

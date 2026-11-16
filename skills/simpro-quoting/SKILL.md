@@ -79,6 +79,7 @@ If existing lines are out of order, leave them alone unless asked, and mention i
 - **New cost centre:** add the lines in their final order in one plan, so no moves are needed.
 - **Existing cost centre:** new lines go in a plan first. Once it's applied, read the quote again for the new line IDs, then send a second plan using `move_line`. Each plan needs its own approval, so tell the user up front that two steps are coming.
 - **Moving:** `move_line` works on catalogue items, one-offs and service fees. Simpro renumbers the other lines, and positions count only those lines, not labour.
+- **Sections and cost centres:** `move_section` moves a section within the quote, and `move_cost_centre` moves a cost centre within its section. Positions start at 1 at the top. Put them in a plan of their own, because they can't be mixed with adding sections or cost centres.
 - **Labour can't be moved.** Simpro's API gives labour lines no position and returns them in the order they were created. Add them in the listed order. If a new labour line belongs above existing ones, tell the user it needs moving by hand in Simpro.
 
 ## Pricing
@@ -116,6 +117,10 @@ Don't add a discount unless asked.
 - **Quantity or hours:** `update_line`.
 - **Removing:** `remove_line`, which sets the qty to 0 and can be undone with `restore_line`. Real deletes aren't available.
 - **Cost:** Simpro keeps the markup, so the customer's price moves too. If the user only meant to update the cost, set `sellPrice` as well and tell them the margin changes.
+
+## Stuck locks
+
+If someone says they can't open a quote because it's locked after an apply, call `release_quote_lock`. It only releases this server's own lock. If it reports that a person holds the lock, tell the user who it is and that they need to close the quote. Don't call it unless someone reports a stuck quote.
 
 ## What the tools can't do
 

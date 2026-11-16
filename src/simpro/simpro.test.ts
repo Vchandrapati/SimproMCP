@@ -21,6 +21,7 @@ test("allows the writes the tools need", () => {
         ["PATCH", `${CC}/catalogs/4`],
         ["POST", `${CC}/catalogs/multiple/`],
         ["PATCH", `${CC}/labor/multiple/`],
+        ["PATCH", "quotes/1/sections/multiple/"],
     ]) {
         assert.equal(isAllowed(method, path), true, `${method} ${path}`);
     }
@@ -34,6 +35,8 @@ test("blocks real deletes, PUT, and everything outside quote editing", () => {
         ["DELETE", `${CC}/catalogs/4`],
         ["PUT", `${CC}/catalogs/`],
         ["PUT", `${CC}/catalogs/multiple/`],
+        ["PATCH", "quotes/1/sections/2"],
+        ["POST", "quotes/1/sections/2/costCenters/multiple/"],
         ["POST", `${CC}/prebuilds/multiple/`],
         ["POST", "quotes/1/sections/multiple/"],
         ["POST", "catalogs/multiple/"],

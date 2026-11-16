@@ -20,6 +20,8 @@ export type Expected = Partial<{
     unitSell: number;
     displayOrder: number;
     typeId: number;
+    /** IDs top to bottom, for section and cost centre moves. */
+    order: number[];
 }>;
 
 /** Where a step writes. Refs are resolved at apply time, once new records have IDs. */
@@ -28,7 +30,9 @@ export type StepTarget =
     | { kind: "new_cost_centre"; sectionId?: number; sectionRef?: string }
     | { kind: "new_line"; lineType: LineType; sectionId?: number; costCentreId?: number; costCentreRef?: string }
     | { kind: "line"; lineType: LineType; sectionId: number; costCentreId: number; lineId: number }
-    | { kind: "cost_centre"; sectionId: number; costCentreId: number };
+    | { kind: "cost_centre"; sectionId: number; costCentreId: number }
+    | { kind: "cost_centre_order"; sectionId: number; costCentreId: number }
+    | { kind: "section_order" };
 
 export type PlanStep = {
     label: string;
@@ -102,7 +106,18 @@ type Context = {
     log: () => Promise<LogEntry[]>;
     sellDelta: number;
     unknownPricing: boolean;
+    /** Section IDs top to bottom, updated by each move so later moves build on earlier ones. */
+    sectionOrder: number[];
+    /** Cost centre IDs top to bottom per section, updated the same way. */
+    centreOrders: Map<number, number[]>;
 };
+
+/** Moves an ID to a 1-based position and returns the new order. */
+function reorder(ids: number[], id: number, position: number): number[] {
+    const rest = ids.filter((other) => other !== id);
+    rest.splice(position - 1, 0, id);
+    return rest;
+}
 
 function requireLine(context: Context, lineType: LineType, lineId: number) {
     const found = findLine(context.quote, lineType, lineId);
@@ -312,6 +327,60 @@ async function planOperation(op: Operation, context: Context): Promise<{ step: P
                 },
             };
         }
+        case "move_section": {
+            const section = context.quote.sections.find((candidate) => candidate.sectionId === op.sectionId);
+            if (!section) throw new PlanRefused(`Section ${op.sectionId} isn't on quote ${context.quote.quoteId}.`);
+            const current = context.sectionOrder;
+            if (op.position > current.length) throw new PlanRefused(`The quote only has ${current.length} sections.`);
+            const from = current.indexOf(op.sectionId) + 1;
+            if (from === op.position) throw new PlanRefused(`"${section.name || "(unnamed section)"}" is already at position ${op.position}.`);
+            const order = reorder(current, op.sectionId, op.position);
+            context.sectionOrder = order;
+            const name = (id: number) => context.quote.sections.find((candidate) => candidate.sectionId === id)?.name || "(unnamed section)";
+            const label = `Move section "${name(op.sectionId)}" from position ${from} to ${op.position}`;
+            return {
+                step: {
+                    label,
+                    target: { kind: "section_order" },
+                    // Simpro ignores a lone section position, so every section's position is sent together.
+                    body: { order: order.map((ID, index) => ({ ID, DisplayOrder: index + 1 })) },
+                    expect: { order },
+                },
+                preview: {
+                    action: label,
+                    before: { order: current.map(name) },
+                    after: { order: order.map(name) },
+                    warnings: ["Moves aren't recorded in the quote log, so note the old position if you may want it back."],
+                },
+            };
+        }
+        case "move_cost_centre": {
+            const found = findCostCentre(context.quote, op.costCentreId);
+            if (!found) throw new PlanRefused(`Cost centre ${op.costCentreId} isn't on quote ${context.quote.quoteId}.`);
+            const sectionId = found.section.sectionId;
+            const current = context.centreOrders.get(sectionId) ?? found.section.costCentreOrder.map((centre) => centre.costCentreId);
+            if (op.position > current.length) throw new PlanRefused(`That section only has ${current.length} cost centres.`);
+            const from = current.indexOf(op.costCentreId) + 1;
+            if (from === op.position) throw new PlanRefused(`"${found.centre.name}" is already at position ${op.position}.`);
+            const order = reorder(current, op.costCentreId, op.position);
+            context.centreOrders.set(sectionId, order);
+            const name = (id: number) => found.section.costCentreOrder.find((centre) => centre.costCentreId === id)?.name ?? String(id);
+            const label = `Move cost centre "${found.centre.name}" from position ${from} to ${op.position} in its section`;
+            return {
+                step: {
+                    label,
+                    target: { kind: "cost_centre_order", sectionId, costCentreId: op.costCentreId },
+                    body: { DisplayOrder: op.position },
+                    expect: { order },
+                },
+                preview: {
+                    action: label,
+                    before: { order: current.map(name) },
+                    after: { order: order.map(name) },
+                    warnings: ["Simpro renumbers the other cost centres. Moves aren't recorded in the quote log, so note the old position if you may want it back."],
+                },
+            };
+        }
     }
 }
 
@@ -422,7 +491,17 @@ export async function planQuoteChanges(
         log: async () => (cachedLog ??= await readQuoteLog(client, quoteId)),
         sellDelta: 0,
         unknownPricing: false,
+        sectionOrder: [...quote.sections]
+            .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+            .map((section) => section.sectionId),
+        centreOrders: new Map(),
     };
+
+    // A new section or cost centre would shift the positions a move expects, so the two aren't mixed.
+    const moves = operations.filter((op) => op.op === "move_section" || op.op === "move_cost_centre");
+    if (moves.length > 0 && operations.some((op) => op.op === "add_section" || op.op === "add_cost_centre")) {
+        throw new PlanRefused("Plan section and cost centre moves separately from adding sections or cost centres.");
+    }
 
     const steps: PlanStep[] = [];
     const changes: PlanPreview[] = [];

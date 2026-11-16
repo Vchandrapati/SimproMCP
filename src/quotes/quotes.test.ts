@@ -5,6 +5,7 @@ import { latestQtyChange, restorableQty, type LogEntry } from "./history.ts";
 import { OperationList } from "./operations.ts";
 import { marginToMarkup, PlanRefused, planQuoteChanges } from "./plan.ts";
 import { signPlan, verifyPlan } from "./planToken.ts";
+import { releaseQuoteLock } from "../simpro/locks.ts";
 import { mapLimit, normaliseLine, readQuote, type Line } from "./read.ts";
 import { BAD_CATALOG, CC, NEW_CC, NEW_S, Q, S, SECRET, catalogueLine, fakeSimpro, feeLine, labourLine, memoryAudit, oneOffLine } from "./testing.ts";
 
@@ -401,4 +402,98 @@ test("a bulk write whose result differs from the plan stops with a mismatch", as
     const result = await apply(fake, planToken);
     assert.equal(result.status, "stopped_mismatch");
     assert.deepEqual(result.results.map((step) => step.status), ["mismatch", "mismatch"]);
+});
+
+/** Three sections, and three cost centres in the first section. */
+function withOrder() {
+    const fake = fakeSimpro(standard());
+    fake.state.sections.push({ ID: S + 100, Name: "Second", DisplayOrder: 2 }, { ID: S + 200, Name: "Third", DisplayOrder: 3 });
+    fake.state.costCentres.push(
+        { ID: CC + 1, SectionID: S, Name: "Cables", CostCenter: { ID: 44, Name: "Corporate" }, ItemsLocked: false, DisplayOrder: 2 },
+        { ID: CC + 2, SectionID: S, Name: "Labour", CostCenter: { ID: 44, Name: "Corporate" }, ItemsLocked: false, DisplayOrder: 3 },
+    );
+    const sectionOrder = () => [...fake.state.sections].sort((a, b) => a.DisplayOrder - b.DisplayOrder).map((row) => row.ID);
+    const centreOrder = () => fake.state.costCentres.filter((row) => row.SectionID === S).sort((a, b) => a.DisplayOrder - b.DisplayOrder).map((row) => row.ID);
+    return { fake, sectionOrder, centreOrder };
+}
+
+test("move_cost_centre moves one cost centre and checks the whole order", async () => {
+    const { fake, centreOrder } = withOrder();
+    const planned = await plan(fake, [{ op: "move_cost_centre", costCentreId: CC + 2, position: 1 }]);
+    assert.deepEqual(planned.changes[0].after, { order: ["Labour", "Equipment", "Cables"] });
+    const result = await apply(fake, planned.planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.deepEqual(centreOrder(), [CC + 2, CC, CC + 1]);
+});
+
+test("move_section sends every section's position in one bulk request", async () => {
+    const { fake, sectionOrder } = withOrder();
+    const planned = await plan(fake, [{ op: "move_section", sectionId: S + 200, position: 1 }]);
+    fake.calls.length = 0;
+    const result = await apply(fake, planned.planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.deepEqual(sectionOrder(), [S + 200, S, S + 100]);
+    assert.deepEqual(fake.calls.filter((call) => call.startsWith("PATCH")), [`PATCH quotes/${Q}/sections/multiple/`]);
+});
+
+test("later moves in a plan build on earlier ones", async () => {
+    const { fake, sectionOrder } = withOrder();
+    const planned = await plan(fake, [
+        { op: "move_section", sectionId: S + 200, position: 1 },
+        { op: "move_section", sectionId: S + 100, position: 1 },
+    ]);
+    const result = await apply(fake, planned.planToken);
+    assert.equal(result.status, "complete", result.message);
+    assert.deepEqual(sectionOrder(), [S + 100, S + 200, S]);
+});
+
+test("a section move that Simpro silently ignores is reported as a mismatch", async () => {
+    const { fake } = withOrder();
+    const planned = await plan(fake, [{ op: "move_section", sectionId: S + 200, position: 1 }]);
+    const patch = fake.client.patch.bind(fake.client);
+    // Simpro answers 204 for each section but keeps the order, as it does for a lone position.
+    fake.client.patch = (async (path: string, body: unknown) => path.endsWith("sections/multiple/")
+        ? (body as unknown[]).map((_, index) => ({ status: 204, headers: { "Batch-ID": index } }))
+        : patch(path, body)) as typeof fake.client.patch;
+    const result = await apply(fake, planned.planToken);
+    assert.equal(result.status, "stopped_mismatch");
+    assert.match(result.results[0].problem ?? "", /order is/);
+});
+
+test("moves are refused when nothing changes, out of range, or mixed with new sections", async () => {
+    const { fake } = withOrder();
+    await assert.rejects(plan(fake, [{ op: "move_section", sectionId: S, position: 1 }]), /already at position 1/);
+    await assert.rejects(plan(fake, [{ op: "move_cost_centre", costCentreId: CC, position: 9 }]), /only has 3 cost centres/);
+    await assert.rejects(plan(fake, [{ op: "move_section", sectionId: 999, position: 1 }]), /isn't on quote/);
+    await assert.rejects(plan(fake, [
+        { op: "add_section", name: "New" },
+        { op: "move_section", sectionId: S + 200, position: 1 },
+    ]), /separately/);
+});
+
+test("release_quote_lock frees a lock this server left behind", async () => {
+    const fake = fakeSimpro(standard());
+    await fake.client.post(`quotes/${Q}/lock/`); // a request that died after taking the lock
+    const result = await releaseQuoteLock(fake.client, Q);
+    assert.equal(result.status, "released");
+    assert.equal((await releaseQuoteLock(fake.client, Q)).status, "not_locked", "a second call finds nothing to release");
+});
+
+test("release_quote_lock reports a quote with nothing locked, and leaves no lock behind", async () => {
+    const fake = fakeSimpro(standard());
+    const result = await releaseQuoteLock(fake.client, Q);
+    assert.equal(result.status, "not_locked");
+    const lockCalls = fake.calls.filter((call) => call.includes("/lock/")).map((call) => call.split(" ")[0]);
+    assert.deepEqual(lockCalls, ["DELETE", "POST", "DELETE"]);
+    await fake.client.post(`quotes/${Q}/lock/`);
+    await fake.client.delete(`quotes/${Q}/lock/`); // the lock is free again
+});
+
+test("release_quote_lock never releases a lock a person holds", async () => {
+    const fake = fakeSimpro(standard());
+    fake.state.lockedBy = "Shaun Peffer";
+    const result = await releaseQuoteLock(fake.client, Q);
+    assert.equal(result.status, "held_by_someone_else");
+    assert.match(result.message, /Shaun Peffer/);
+    assert.equal(fake.state.lockedBy, "Shaun Peffer");
 });

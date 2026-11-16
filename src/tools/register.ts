@@ -1,12 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { planSecret, simproClient, supabaseAudit, writesEnabled } from "../config.ts";
 import { applyQuotePlan } from "../quotes/apply.ts";
 import { readQuoteLog } from "../quotes/history.ts";
 import { MAX_OPERATIONS, OperationList } from "../quotes/operations.ts";
-import { PlanRefused, planQuoteChanges } from "../quotes/plan.ts";
+import { PlanRefused, planQuoteChanges, type PlanStep } from "../quotes/plan.ts";
 import { readQuote } from "../quotes/read.ts";
 import { SimproError } from "../simpro/client.ts";
+import { releaseQuoteLock } from "../simpro/locks.ts";
 
 type Raw = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Context = { http?: { authInfo?: { clientId?: string } } };
@@ -90,8 +92,9 @@ export function registerTools(server: McpServer) {
         },
         async ({ quoteId }) => {
             try {
-                const { fingerprint: _fingerprint, ...quote } = await readQuote(simproClient(), quoteId);
-                return ok(quote);
+                const { fingerprint: _fingerprint, scope: _scope, sections, ...quote } = await readQuote(simproClient(), quoteId);
+                // Sections and cost centres are already listed top to bottom, so the order lists would repeat them.
+                return ok({ ...quote, sections: sections.map(({ costCentreOrder: _order, ...section }) => section) });
             } catch (error) {
                 return failure(error);
             }
@@ -196,6 +199,29 @@ export function registerTools(server: McpServer) {
             try {
                 requireWrites();
                 return ok(await applyQuotePlan(simproClient(), supabaseAudit(), planToken, who(context as Context), planSecret()));
+            } catch (error) {
+                return failure(error);
+            }
+        },
+    );
+
+    server.registerTool(
+        "release_quote_lock",
+        {
+            title: "Release a stuck quote lock",
+            description: "Release a lock this server left on a quote, when staff can't open it after an apply was cut off. It only releases this server's own lock, never one held by a person who has the quote open, and it changes nothing else. Use it only when someone reports a quote is stuck as locked.",
+            inputSchema: z.object({ quoteId: QuoteId }),
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+        },
+        async ({ quoteId }, context) => {
+            try {
+                const person = who(context as Context);
+                const audit = supabaseAudit();
+                const step = { label: "Release quote lock", target: { kind: "lock" }, body: {}, expect: {} } as unknown as PlanStep;
+                const auditId = await audit.start({ planId: randomUUID(), quoteId, requestedBy: person, steps: [step] });
+                const result = await releaseQuoteLock(simproClient(), quoteId);
+                await audit.finish(auditId, { status: `lock_${result.status}`, results: [], totals: null });
+                return ok(result);
             } catch (error) {
                 return failure(error);
             }
