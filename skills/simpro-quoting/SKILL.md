@@ -12,7 +12,7 @@ The structure and order rules below come directly from Complete AV and are the c
 ## Workflow
 
 1. **Read first.** Call `get_quote` and `list_lookups` before planning, every time. IDs come from these results, and the quote may have changed since you last saw it.
-2. **Find each item.** Call `search_catalogue` and confirm the match. Use a one-off only for something not in the catalogue, because each one leaves an archived catalogue record behind.
+2. **Find each item.** Call `search_catalogue` and confirm the match. Results include the manufacturer, group and each supplier's part number and nett price, so use those to tell similar items apart. If nothing active matches, or the user asks for an old item, try `search_archived_catalogue` and tell the user the match is archived. Its results include records left behind by one-offs, so confirm the item before using it. Use a one-off only for something not in the catalogue, because each one leaves an archived catalogue record behind.
 3. **Ask rather than guess** when the room, product, hours, cost or markup isn't clear.
 4. **Plan.** Call `plan_quote_changes`, with at most 60 operations per plan.
 5. **Show the plan.** List each line in its final order, with its name, qty, cost, markup and sell price, then the warnings and totals.

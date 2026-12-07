@@ -9,7 +9,8 @@ An MCP server that lets an AI client read and edit Simpro quotes. It doesn't cha
 | `search_quotes` | Finds quotes by name or customer |
 | `get_quote` | Reads sections, cost centres, lines, costs, sell prices and totals |
 | `get_quote_history` | Reads Simpro's change log for a quote |
-| `search_catalogue` | Finds catalogue items, to add to a quote |
+| `search_catalogue` | Finds active catalogue items, with manufacturer, group, suppliers and supplier prices |
+| `search_archived_catalogue` | Finds archived catalogue items only, with the same fields |
 | `list_lookups` | Lists cost centre types, labour types and service fees |
 | `plan_quote_changes` | Shows the effect of changes without writing anything |
 | `apply_quote_plan` | Writes an approved plan to Simpro |
