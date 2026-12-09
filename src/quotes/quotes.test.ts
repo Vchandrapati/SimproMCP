@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyQuotePlan, BULK_SIZE, groupSteps } from "./apply.ts";
 import { latestQtyChange, restorableQty, type LogEntry } from "./history.ts";
+import { readJob, summariseJob } from "./jobs.ts";
 import { OperationList } from "./operations.ts";
 import { marginToMarkup, PlanRefused, planQuoteChanges } from "./plan.ts";
 import { signPlan, verifyPlan } from "./planToken.ts";
@@ -523,4 +524,19 @@ test("renames are refused for unknown IDs, the same name, or a blank name", asyn
     await assert.rejects(plan(fake, [{ op: "rename_section", sectionId: S + 100, name: "Second" }]), /already called/);
     await assert.rejects(plan(fake, [{ op: "rename_cost_centre", costCentreId: 999, name: "X" }]), /isn't on quote/);
     assert.throws(() => OperationList.parse([{ op: "rename_section", sectionId: S, name: "   " }]));
+});
+
+test("jobs read through job paths with the same layout as quotes", async () => {
+    const fake = fakeSimpro(standard());
+    const job = await readJob(fake.client, Q);
+    assert.equal(job.jobId, Q);
+    assert.equal(job.customer, "Test customer");
+    assert.deepEqual(job.sections[0].costCentres[0].lines.map((line) => line.lineType).sort(), ["catalogs", "labor", "oneOffs", "serviceFees"]);
+    assert.equal("costCentreOrder" in job.sections[0], false);
+    assert.ok(fake.calls.every((call) => call.startsWith(`GET jobs/${Q}`)));
+});
+
+test("job summaries carry the site and the quote they came from", () => {
+    const job = summariseJob({ ID: 7, Name: " Hub ", Customer: { CompanyName: "UNSW" }, Site: { Name: "Hub" }, Stage: "Pending", Status: { Name: "Project Review" }, Total: { ExTax: 10 }, ConvertedFromQuote: { ID: 12445 } });
+    assert.deepEqual(job, { jobId: 7, name: "Hub", customer: "UNSW", site: "Hub", stage: "Pending", status: "Project Review", sellExTax: 10, dateIssued: null, fromQuoteId: 12445 });
 });

@@ -97,9 +97,11 @@ export function fakeSimpro(lines: Record<string, Raw[]>): Fake {
 
     const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
         const url = new URL(String(input));
-        const path = url.pathname.replace(/^\/api\/v1\.0\/companies\/0\//, "");
+        const requested = url.pathname.replace(/^\/api\/v1\.0\/companies\/0\//, "");
         const method = init?.method ?? "GET";
-        calls.push(`${method} ${path}`);
+        calls.push(`${method} ${requested}`);
+        // Jobs share the quote layout, so job reads are served from the same data.
+        const path = method === "GET" ? requested.replace(new RegExp(`^jobs/${Q}(?=/|$)`), `quotes/${Q}`) : requested;
         const body = init?.body ? JSON.parse(String(init.body)) as Raw : undefined;
 
         if (method !== "GET" && state.lockedAfterWrites !== null && writes >= state.lockedAfterWrites) {

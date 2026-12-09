@@ -123,6 +123,10 @@ Don't add a discount unless asked.
 
 If someone says they can't open a quote because it's locked after an apply, call `release_quote_lock`. It only releases this server's own lock. If it reports that a person holds the lock, tell the user who it is and that they need to close the quote. Don't call it unless someone reports a stuck quote.
 
+## Jobs
+
+`search_jobs` and `get_job` read jobs, in the same layout as quotes. Use them to see how a won quote was delivered or to compare against a similar past job. `get_job` reports both the estimate and the actual costs booked so far. Jobs can't be changed through these tools.
+
 ## What the tools can't do
 
 Say so plainly rather than working around these:
@@ -132,6 +136,7 @@ Say so plainly rather than working around these:
 - Add a one-off with a $0 sell price, such as a "client supplied" note. Staff need to add those in Simpro.
 - Add a one-off with a $0 cost. Ask the user which cost to use.
 - Add or change catalogue items.
+- Change a job in any way.
 
 ## Totals
 

@@ -1,7 +1,7 @@
 // The only Simpro requests this server may send. Simpro tokens cannot be scoped
 // (its API team confirms a token has full access to the company), so this list is
 // the real permission boundary. Real deletes are deliberately absent: removing a
-// line sets its qty to 0, and the one DELETE allowed releases a lock. PUT on a line
+// line sets its qty to 0, and the one DELETE allowed releases a lock. Jobs are read only. PUT on a line
 // list is absent too, because it can replace every line in a cost centre.
 
 const ID = "\\d+";
@@ -10,6 +10,10 @@ const SECTION = `${QUOTE}/sections/${ID}`;
 const COST_CENTRE = `${SECTION}/costCenters/${ID}`;
 const WRITABLE_LINES = "(catalogs|oneOffs|labor|serviceFees)";
 const READABLE_LINES = "(catalogs|oneOffs|labor|serviceFees|prebuilds)";
+// Jobs are read-only: they appear under GET and nowhere else.
+const JOB = `jobs/${ID}`;
+const JOB_SECTION = `${JOB}/sections/${ID}`;
+const JOB_COST_CENTRE = `${JOB_SECTION}/costCenters/${ID}`;
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
@@ -24,6 +28,14 @@ const RULES: Record<Method, string[]> = {
         `${COST_CENTRE}/${READABLE_LINES}/`,
         `${COST_CENTRE}/${READABLE_LINES}/${ID}`,
         "logs/quotes/",
+        "jobs/",
+        JOB,
+        `${JOB}/sections/`,
+        JOB_SECTION,
+        `${JOB_SECTION}/costCenters/`,
+        JOB_COST_CENTRE,
+        `${JOB_COST_CENTRE}/${READABLE_LINES}/`,
+        `${JOB_COST_CENTRE}/${READABLE_LINES}/${ID}`,
         "catalogs/",
         `catalogs/${ID}`,
         "setup/accounts/costCenters/",

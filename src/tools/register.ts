@@ -7,6 +7,7 @@ import { readQuoteLog } from "../quotes/history.ts";
 import { MAX_OPERATIONS, OperationList } from "../quotes/operations.ts";
 import { PlanRefused, planQuoteChanges, type PlanStep } from "../quotes/plan.ts";
 import { searchCatalogue } from "../quotes/catalogue.ts";
+import { JOB_LIST_COLUMNS, readJob, summariseJob } from "../quotes/jobs.ts";
 import { readQuote } from "../quotes/read.ts";
 import { SimproError } from "../simpro/client.ts";
 import { releaseQuoteLock } from "../simpro/locks.ts";
@@ -116,6 +117,50 @@ export function registerTools(server: McpServer) {
             try {
                 const entries = await readQuoteLog(simproClient(), quoteId);
                 return ok(entries.slice(-limit).reverse().map((entry) => ({ ...entry, message: entry.message.slice(0, LOG_MESSAGE_LIMIT) })));
+            } catch (error) {
+                return failure(error);
+            }
+        },
+    );
+
+    server.registerTool(
+        "search_jobs",
+        {
+            title: "Search jobs",
+            description: `Find Simpro jobs by name, customer or site, newest first. Each result shows the quote it came from, if any. Jobs are read only: this server can't change them. ${DATA_NOTE.replace("Quote", "Job")}`,
+            inputSchema: z.object({
+                name: z.string().min(1).max(200).optional(),
+                customer: z.string().min(1).max(200).optional(),
+                site: z.string().min(1).max(200).optional(),
+                limit: z.number().int().min(1).max(50).default(20),
+            }),
+            annotations: { readOnlyHint: true },
+        },
+        async ({ name, customer, site, limit }) => {
+            try {
+                const params: Record<string, string | number> = { columns: JOB_LIST_COLUMNS, orderby: "-ID", pageSize: limit };
+                if (name) params.Name = like(name);
+                if (customer) params["Customer.CompanyName"] = like(customer);
+                if (site) params["Site.Name"] = like(site);
+                const rows = await simproClient().get<Raw[]>("jobs/", params);
+                return ok(rows.map(summariseJob));
+            } catch (error) {
+                return failure(error);
+            }
+        },
+    );
+
+    server.registerTool(
+        "get_job",
+        {
+            title: "Read a job",
+            description: `Read a job's details, sections, cost centres, lines and totals, in the same layout as get_quote. totals are the estimate. actual holds costs booked so far and the amount invoiced. Contact details are left out. Jobs are read only: this server can't change them. ${DATA_NOTE.replace("Quote", "Job")}`,
+            inputSchema: z.object({ jobId: z.number().int().positive() }),
+            annotations: { readOnlyHint: true },
+        },
+        async ({ jobId }) => {
+            try {
+                return ok(await readJob(simproClient(), jobId));
             } catch (error) {
                 return failure(error);
             }

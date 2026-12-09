@@ -1,6 +1,6 @@
 # Simpro quote MCP server
 
-An MCP server that lets an AI client read and edit Simpro quotes. It doesn't change the catalogue.
+An MCP server that lets an AI client read and edit Simpro quotes, and read jobs. It doesn't change jobs or the catalogue.
 
 ## Tools
 
@@ -9,6 +9,8 @@ An MCP server that lets an AI client read and edit Simpro quotes. It doesn't cha
 | `search_quotes` | Finds quotes by name or customer |
 | `get_quote` | Reads sections, cost centres, lines, costs, sell prices and totals |
 | `get_quote_history` | Reads Simpro's change log for a quote |
+| `search_jobs` | Finds jobs by name, customer or site. Read only |
+| `get_job` | Reads a job's details, lines, estimate, actual costs and amount invoiced. Read only |
 | `search_catalogue` | Finds active catalogue items, with manufacturer, group, suppliers and supplier prices |
 | `search_archived_catalogue` | Finds archived catalogue items only, with the same fields |
 | `list_lookups` | Lists cost centre types, labour types and service fees |

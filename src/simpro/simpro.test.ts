@@ -48,11 +48,24 @@ test("blocks real deletes, PUT, and everything outside quote editing", () => {
         ["POST", `${CC}/prebuilds/`],
         ["PATCH", `${CC}/prebuilds/4`],
         ["GET", "customers/"],
-        ["GET", "jobs/1"],
+        ["GET", "jobs/1/attachments/"],
+        ["PATCH", "jobs/1"],
+        ["POST", "jobs/"],
+        ["POST", "jobs/1/sections/"],
+        ["PATCH", "jobs/1/sections/2/costCenters/3/catalogs/4"],
+        ["POST", "jobs/1/sections/2/costCenters/3/catalogs/"],
+        ["POST", "jobs/1/lock/"],
+        ["DELETE", "jobs/1"],
         ["GET", "quotes/1/../../customers/"],
         ["POST", "quotes/1/lock/extra"],
     ]) {
         assert.equal(isAllowed(method, path), false, `${method} ${path}`);
+    }
+});
+
+test("jobs can be read but nothing more", () => {
+    for (const path of ["jobs/", "jobs/1", "jobs/1/sections/", "jobs/1/sections/2/costCenters/", "jobs/1/sections/2/costCenters/3", "jobs/1/sections/2/costCenters/3/oneOffs/", "jobs/1/sections/2/costCenters/3/labor/4"]) {
+        assert.equal(isAllowed("GET", path), true, path);
     }
 });
 

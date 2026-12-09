@@ -160,12 +160,19 @@ export function normaliseLine(lineType: LineType, raw: Raw): Line {
     }
 }
 
-export function linePath(quoteId: number, sectionId: number, costCentreId: number, lineType: LineType, lineId?: number) {
-    const base = `quotes/${quoteId}/sections/${sectionId}/costCenters/${costCentreId}/${lineType}/`;
+/** Quotes and jobs share the same section, cost centre and line layout in Simpro. */
+export type RecordKind = "quotes" | "jobs";
+
+function recordLinePath(kind: RecordKind, recordId: number, sectionId: number, costCentreId: number, lineType: LineType, lineId?: number) {
+    const base = `${kind}/${recordId}/sections/${sectionId}/costCenters/${costCentreId}/${lineType}/`;
     return lineId === undefined ? base : `${base}${lineId}`;
 }
 
-function totalsFrom(raw: Raw): QuoteView["totals"] {
+export function linePath(quoteId: number, sectionId: number, costCentreId: number, lineType: LineType, lineId?: number) {
+    return recordLinePath("quotes", quoteId, sectionId, costCentreId, lineType, lineId);
+}
+
+export function totalsFrom(raw: Raw): QuoteView["totals"] {
     const t = raw.Totals ?? {};
     return {
         sellExTax: Number(raw.Total?.ExTax ?? 0),
@@ -230,7 +237,29 @@ export type ReadScope = {
  * quote is still noticed between plan and apply.
  */
 export async function readQuote(client: SimproClient, quoteId: number, scope?: ReadScope): Promise<QuoteView> {
-    const raw = await client.get<Raw>(`quotes/${quoteId}`, { display: "all" });
+    const { raw, sections, wanted, detailed } = await readStructure(client, "quotes", quoteId, scope);
+    return {
+        quoteId,
+        name: raw.Name ?? "",
+        customer: customerName(raw),
+        stage: raw.Stage ?? "",
+        status: raw.Status?.Name ?? null,
+        isClosed: Boolean(raw.IsClosed),
+        jobNo: raw.JobNo ?? null,
+        totals: totalsFrom(raw),
+        sections,
+        scope: wanted === null ? null : [...wanted].sort((x, y) => x - y),
+        fingerprint: fingerprint({ raw, detailed }),
+    };
+}
+
+export function customerName(raw: Raw): string | null {
+    return raw.Customer?.CompanyName || [raw.Customer?.GivenName, raw.Customer?.FamilyName].filter(Boolean).join(" ") || null;
+}
+
+/** Reads a quote's or job's header and its sections, cost centres and lines. */
+export async function readStructure(client: SimproClient, kind: RecordKind, recordId: number, scope?: ReadScope) {
+    const raw = await client.get<Raw>(`${kind}/${recordId}`, { display: "all" });
     const rawSections = (raw.Sections ?? []) as Raw[];
 
     let wanted: Set<number> | null = null;
@@ -251,33 +280,33 @@ export async function readQuote(client: SimproClient, quoteId: number, scope?: R
     const centreDetail = new Map<number, Raw>();
     if (wanted === null) {
         const lists = await mapLimit(rawSections, READ_CONCURRENCY, (rawSection) =>
-            client.getAll<Raw>(`quotes/${quoteId}/sections/${rawSection.ID}/costCenters/`, { columns: CENTRE_COLUMNS }));
+            client.getAll<Raw>(`${kind}/${recordId}/sections/${rawSection.ID}/costCenters/`, { columns: CENTRE_COLUMNS }));
         for (const row of lists.flat()) centreDetail.set(Number(row.ID), row);
     } else {
         const targets = rawSections.flatMap((rawSection) =>
             ((rawSection.CostCenters ?? []) as Raw[]).filter(included).map((rawCentre) => ({ sectionId: rawSection.ID, centreId: rawCentre.ID })));
         const rows = await mapLimit(targets, READ_CONCURRENCY, (target) =>
-            client.get<Raw>(`quotes/${quoteId}/sections/${target.sectionId}/costCenters/${target.centreId}`));
+            client.get<Raw>(`${kind}/${recordId}/sections/${target.sectionId}/costCenters/${target.centreId}`));
         for (const row of rows) centreDetail.set(Number(row.ID), row);
     }
 
-    type Job = { sectionId: number; centreId: number; lineType: LineType; ids: number[] };
-    const jobs: Job[] = [];
+    type LineList = { sectionId: number; centreId: number; lineType: LineType; ids: number[] };
+    const lineLists: LineList[] = [];
     for (const rawSection of rawSections) {
         for (const rawCentre of ((rawSection.CostCenters ?? []) as Raw[]).filter(included)) {
             for (const [key, lineType] of Object.entries(ITEM_KEYS)) {
                 const ids = ((rawCentre.Items?.[key] ?? []) as Raw[]).map((item) => Number(item.ID));
-                if (ids.length > 0) jobs.push({ sectionId: rawSection.ID, centreId: rawCentre.ID, lineType, ids });
+                if (ids.length > 0) lineLists.push({ sectionId: rawSection.ID, centreId: rawCentre.ID, lineType, ids });
             }
         }
     }
-    const rows = await mapLimit(jobs, READ_CONCURRENCY, async (job) => {
-        const listed = await client.getAll<Raw>(linePath(quoteId, job.sectionId, job.centreId, job.lineType), { columns: LINE_COLUMNS[job.lineType] });
+    const rows = await mapLimit(lineLists, READ_CONCURRENCY, async (list) => {
+        const listed = await client.getAll<Raw>(recordLinePath(kind, recordId, list.sectionId, list.centreId, list.lineType), { columns: LINE_COLUMNS[list.lineType] });
         const byId = new Map(listed.map((row) => [Number(row.ID), row]));
         // Keep the overview's order, and read any line the list missed on its own.
-        return Promise.all(job.ids.map((id) => byId.get(id) ?? client.get<Raw>(linePath(quoteId, job.sectionId, job.centreId, job.lineType, id))));
+        return Promise.all(list.ids.map((id) => byId.get(id) ?? client.get<Raw>(recordLinePath(kind, recordId, list.sectionId, list.centreId, list.lineType, id))));
     });
-    const linesFor = new Map(jobs.map((job, index) => [`${job.centreId}:${job.lineType}`, rows[index]]));
+    const linesFor = new Map(lineLists.map((list, index) => [`${list.centreId}:${list.lineType}`, rows[index]]));
 
     const sections: Section[] = [];
     const detailed: unknown[] = [];
@@ -317,19 +346,7 @@ export async function readQuote(client: SimproClient, quoteId: number, scope?: R
         });
     }
 
-    return {
-        quoteId,
-        name: raw.Name ?? "",
-        customer: raw.Customer?.CompanyName || [raw.Customer?.GivenName, raw.Customer?.FamilyName].filter(Boolean).join(" ") || null,
-        stage: raw.Stage ?? "",
-        status: raw.Status?.Name ?? null,
-        isClosed: Boolean(raw.IsClosed),
-        jobNo: raw.JobNo ?? null,
-        totals: totalsFrom(raw),
-        sections,
-        scope: wanted === null ? null : [...wanted].sort((x, y) => x - y),
-        fingerprint: fingerprint({ raw, detailed }),
-    };
+    return { raw, sections, wanted, detailed };
 }
 
 export function findLine(quote: QuoteView, lineType: LineType, lineId: number) {
