@@ -2,7 +2,7 @@ import type { SimproClient } from "../simpro/client.ts";
 
 type Raw = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const COLUMNS = "ID,PartNo,Name,Manufacturer,Group,Notes,VendorDescription,TradePriceEx,Vendors,Archived";
+const COLUMNS = "ID,PartNo,Name,Manufacturer,Group,Notes,VendorDescription,TradePriceEx,Vendors,Archived,UOM";
 
 export type CatalogueItem = {
     catalogId: number;
@@ -15,6 +15,8 @@ export type CatalogueItem = {
     notes: string | null;
     supplierDescription: string | null;
     tradePriceEx: number | null;
+    /** Unit of measure (Each, Pair, Metre, Length), or null when none is set. */
+    unit: string | null;
     archived: boolean;
     suppliers: {
         supplierId: number;
@@ -46,6 +48,7 @@ export function normaliseCatalogueItem(row: Raw): CatalogueItem {
         notes: text(row.Notes),
         supplierDescription: text(row.VendorDescription),
         tradePriceEx: row.TradePriceEx ?? null,
+        unit: text(row.UOM?.Name),
         archived: row.Archived === true,
         suppliers: (row.Vendors ?? []).map((vendor: Raw) => ({
             supplierId: vendor.Vendor?.ID,

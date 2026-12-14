@@ -1,6 +1,6 @@
 # Simpro quote MCP server
 
-An MCP server that lets an AI client read and edit Simpro quotes, and read jobs. It doesn't change jobs or the catalogue.
+An MCP server that lets an AI client read and edit Simpro quotes, add items to the Simpro catalogue, and read jobs. It doesn't change jobs, and it never deletes catalogue items or their suppliers.
 
 ## Tools
 
@@ -13,6 +13,10 @@ An MCP server that lets an AI client read and edit Simpro quotes, and read jobs.
 | `get_job` | Reads a job's details, lines, estimate, actual costs and amount invoiced. Read only |
 | `search_catalogue` | Finds active catalogue items, with manufacturer, group, suppliers and supplier prices |
 | `search_archived_catalogue` | Finds archived catalogue items only, with the same fields |
+| `search_price_files` | Finds items in the supplier price files, with supplier, price and whether the supplier is linked to Simpro |
+| `list_vendors` | Lists active Simpro vendors, for a one-off's supplier |
+| `plan_catalogue_item` | Shows how an item would be added to the catalogue, or its record updated, without writing anything |
+| `apply_catalogue_item` | Writes an approved catalogue plan to Simpro |
 | `list_lookups` | Lists cost centre types, labour types and service fees |
 | `plan_quote_changes` | Shows the effect of changes without writing anything |
 | `apply_quote_plan` | Writes an approved plan to Simpro |
@@ -29,9 +33,22 @@ An MCP server that lets an AI client read and edit Simpro quotes, and read jobs.
 - `move_section` and `move_cost_centre`, which can't be in the same plan as new sections or cost centres
 - `rename_section` and `rename_cost_centre`
 
+## Adding catalogue items
+
+This is the Items page "Add to Simpro" from CAVInternalTools. The planner in [`src/catalogue/plan.ts`](src/catalogue/plan.ts) is ported from `apps/web/src/lib/simpro-catalog-plan.ts`, so fixes should be made in both. The supplier price files, suppliers and brand aliases are read from the CAVInternalTools Supabase project.
+
+- **Price-file items** are planned by `supplierProductId`. They go into the brand's group, which is created if it's missing or archived, with the supplier's linked Simpro vendor at the price-file price.
+- **One-offs** are a brand and MPN that aren't in the price files, after brand aliases are applied. A new one goes into the Tender Items group. A supplier and price are optional. A one-off whose part is in the price files is refused and its `supplierProductId` listed.
+- Names use the website's description formatter: `Brand • MPN • DESCRIPTION`.
+- The model chooses the unit of measure (`unit`: Each, Pair, Metre or Length, required) and is told to ask the user when it isn't sure. The unit is applied even to an existing item, so the plan shows `currentUnit` and `search_catalogue` returns each item's unit. On the website, staff pick the unit in the push dialog, which defaults to keeping the current unit, or Each for new items and items with none.
+- An existing item with the same part number (or supplier part number, or a retired "Brand • MPN •" name) is updated and unarchived instead of duplicated. Other copies are archived, and favourites carry over.
+- Unlike the website, duplicate vendor links for the same supplier aren't removed. The plan warns about them so staff can remove them in Simpro. Their prices are re-sent when the cost changes, so they keep their amounts.
+- Apply plans again and refuses if anything differs from the approved plan. It also checks that the item wasn't created in the meantime.
+- Each apply is logged to `simpro_catalog_push`, with the person in `pushed_by_name`. The row is written as `started` before anything is sent, and nothing is sent if that fails.
+
 ## How changes are kept safe
 
-- **Endpoint allowlist:** Simpro tokens can't be limited, so [`allowlist.ts`](src/simpro/allowlist.ts) is the real permission boundary. Real deletes, `PUT` and catalogue writes are blocked before anything is sent.
+- **Endpoint allowlist:** Simpro tokens can't be limited, so [`allowlist.ts`](src/simpro/allowlist.ts) is the real permission boundary. Real deletes and `PUT` are blocked before anything is sent. Catalogue items, groups, vendor links and the Price Verified field can be created and updated, but never deleted.
 - **Plan, then apply:** a plan is a signed token that expires after 15 minutes and only works for the person who made it.
 - **Only quotes being built can be edited:** a quote must have the status `Quote: To Be Completed`, be at stage `InProgress`, be open and have no job. Quotes that are sent, in follow up, won or closed are refused at both plan and apply.
 - **Stale plans are refused:** apply stops without writing if the quote's content changed after planning.
@@ -75,7 +92,7 @@ These haven't been run against live Simpro yet:
 
 ## Setup
 
-1. Apply `supabase/migrations/20261106000001_simpro_mcp_audit.sql` to the Supabase project that will hold the audit log.
+1. Apply the migrations in `supabase/migrations/` to the CAVInternalTools Supabase project. It holds the audit log, the price files and `simpro_catalog_push`.
 2. Create a dedicated Simpro API login and token for this server.
 3. Create an access token for each person. Give them the token and add the hash to `SIMPRO_MCP_TOKENS`:
 

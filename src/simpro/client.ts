@@ -12,6 +12,14 @@ export class SimproError extends Error {
     }
 }
 
+/** A list longer than the page cap: thrown rather than acting on a partial result. */
+export class TooManyResults extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "TooManyResults";
+    }
+}
+
 export type SimproConnection = {
     baseUrl: string;
     companyId: number;
@@ -112,16 +120,16 @@ export class SimproClient {
     }
 
     /** Reads every page, and fails rather than returning a partial list. */
-    async getAll<T>(path: string, params?: Params): Promise<T[]> {
+    async getAll<T>(path: string, params?: Params, maxPages = MAX_PAGES): Promise<T[]> {
         const rows: T[] = [];
-        for (let page = 1; page <= MAX_PAGES; page++) {
+        for (let page = 1; page <= maxPages; page++) {
             const response = await this.send("GET", path, { ...params, pageSize: PAGE_SIZE, page });
             const batch = await this.json<T[]>(response, path);
             rows.push(...batch);
             const pages = Number(response.headers.get("result-pages") ?? 1);
             if (page >= pages || batch.length === 0) return rows;
         }
-        throw new Error(`${path} has more than ${MAX_PAGES} pages; narrow the search`);
+        throw new TooManyResults(`${path} has more than ${maxPages} pages; narrow the search`);
     }
 
     async post<T>(path: string, body?: unknown): Promise<T> {

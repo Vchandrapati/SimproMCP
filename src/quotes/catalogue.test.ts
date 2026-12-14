@@ -14,6 +14,7 @@ const ROW = {
     VendorDescription: "",
     TradePriceEx: 807.15,
     Archived: false,
+    UOM: { ID: 1, Name: "Each" },
     Vendors: [
         { Vendor: { ID: 58, Name: "Quantum Sphere Pty Ltd" }, VendorPartNo: "HG50U800FAWXXY", Default: true, NettPriceEx: 807.15 },
         { Vendor: { ID: 117, Name: "Amazon Commercial Services Pty Ltd " }, VendorPartNo: "", Default: false, NettPriceEx: 754.35 },
@@ -31,6 +32,7 @@ test("catalogue items carry manufacturer, group and suppliers", () => {
         notes: null,
         supplierDescription: null,
         tradePriceEx: 807.15,
+        unit: "Each",
         archived: false,
         suppliers: [
             { supplierId: 58, name: "Quantum Sphere Pty Ltd", partNo: "HG50U800FAWXXY", nettPriceEx: 807.15, default: true },
@@ -50,6 +52,7 @@ test("items with no group, manufacturer or suppliers still read", () => {
     assert.equal(item.manufacturer, null);
     assert.equal(item.group, null);
     assert.deepEqual(item.suppliers, []);
+    assert.equal(item.unit, null);
 });
 
 test("active and archived searches ask Simpro for one or the other", async () => {
