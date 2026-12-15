@@ -22,12 +22,23 @@ test("allows the writes the tools need", () => {
         ["POST", `${CC}/catalogs/multiple/`],
         ["PATCH", `${CC}/labor/multiple/`],
         ["PATCH", "quotes/1/sections/multiple/"],
+        ["GET", "catalogGroups/"],
+        ["GET", "setup/customFields/catalogs/"],
+        ["GET", "setup/materials/uoms/"],
+        ["GET", "vendors/"],
+        ["GET", "vendors/7"],
+        ["POST", "catalogs/"],
+        ["POST", "catalogGroups/"],
+        ["PATCH", "catalogs/1"],
+        ["POST", "catalogs/1/vendors/"],
+        ["PATCH", "catalogs/1/vendors/7"],
+        ["PATCH", "catalogs/1/customFields/38"],
     ]) {
         assert.equal(isAllowed(method, path), true, `${method} ${path}`);
     }
 });
 
-test("blocks real deletes, PUT, and everything outside quote editing", () => {
+test("blocks real deletes, PUT, and everything outside quote and catalogue editing", () => {
     for (const [method, path] of [
         ["DELETE", "quotes/1"],
         ["DELETE", "quotes/1/sections/2"],
@@ -42,9 +53,15 @@ test("blocks real deletes, PUT, and everything outside quote editing", () => {
         ["POST", "catalogs/multiple/"],
         ["PATCH", "quotes/1"],
         ["POST", "quotes/"],
-        ["POST", "catalogs/"],
-        ["PATCH", "catalogs/1"],
         ["DELETE", "catalogs/1"],
+        ["DELETE", "catalogs/1/vendors/7"],
+        ["DELETE", "catalogs/1/customFields/38"],
+        ["DELETE", "catalogGroups/3"],
+        ["PATCH", "catalogGroups/3"],
+        ["PUT", "catalogs/1"],
+        ["POST", "vendors/"],
+        ["PATCH", "vendors/7"],
+        ["POST", "catalogs/1/vendors/multiple/"],
         ["POST", `${CC}/prebuilds/`],
         ["PATCH", `${CC}/prebuilds/4`],
         ["GET", "customers/"],

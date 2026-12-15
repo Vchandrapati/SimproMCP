@@ -12,7 +12,7 @@ The structure and order rules below come directly from Complete AV and are the c
 ## Workflow
 
 1. **Read first.** Call `get_quote` and `list_lookups` before planning, every time. IDs come from these results, and the quote may have changed since you last saw it.
-2. **Find each item.** Call `search_catalogue` and confirm the match. Results include the manufacturer, group and each supplier's part number and nett price, so use those to tell similar items apart. If nothing active matches, or the user asks for an old item, try `search_archived_catalogue` and tell the user the match is archived. Its results include records left behind by one-offs, so confirm the item before using it. Use a one-off only for something not in the catalogue, because each one leaves an archived catalogue record behind.
+2. **Find each item.** Call `search_catalogue` and confirm the match. Results include the manufacturer, group and each supplier's part number and nett price, so use those to tell similar items apart. If nothing active matches, or the user asks for an old item, try `search_archived_catalogue` and tell the user the match is archived. Its results include records left behind by one-offs, so confirm the item before using it. Use a one-off only for something not in the catalogue, because each one leaves an archived catalogue record behind. If an item isn't in the catalogue but the user wants it there, use `search_price_files` and `plan_catalogue_item` (see "Adding items to the catalogue"), then add it to the quote with `add_catalogue_item`.
 3. **Ask rather than guess** when the room, product, hours, cost or markup isn't clear.
 4. **Plan.** Call `plan_quote_changes`, with at most 60 operations per plan.
 5. **Show the plan.** List each line in its final order, with its name, qty, cost, markup and sell price, then the warnings and totals.
@@ -135,8 +135,20 @@ Say so plainly rather than working around these:
 - Create a section with a blank name. If a quote has no sections, ask what to call the first one.
 - Add a one-off with a $0 sell price, such as a "client supplied" note. Staff need to add those in Simpro.
 - Add a one-off with a $0 cost. Ask the user which cost to use.
-- Add or change catalogue items.
+- Delete catalogue items, or remove a supplier from one. Staff need to do that in Simpro.
 - Change a job in any way.
+
+## Adding items to the catalogue
+
+`plan_catalogue_item` adds a missing item to the Simpro catalogue, or brings its existing record up to date. Like quote changes, it only plans. Always show the user every step and warning, and call `apply_catalogue_item` only after they approve.
+
+- **In the price files:** find the item with `search_price_files` and plan it with its `supplierProductId`. It goes into its brand's group, with the supplier as a vendor at the price-file price.
+- **Not in the price files:** plan it as a `oneOff` with the brand, MPN and description, and optionally a `vendorId` from `list_vendors` with its `priceExGst`. A new one-off goes into the Tender Items group. If the part is in the price files after all, the plan is refused and lists the `supplierProductId` to use instead.
+- The name is always "Brand • MPN • DESCRIPTION", with the description in upper case. Pass the plain description, not a formatted name.
+- **Choose the unit yourself.** `unit` is required: `Metre` for cable or anything priced per metre, `Pair` for items priced as a pair, `Length` for duct and trunking sold in fixed lengths, otherwise `Each`. Judge from the description and price, for example a 305 m box of CAT6 is `Each` but cable cut to length is `Metre`. If you can't tell, ask the user before planning.
+- For an item that's already in Simpro, `search_catalogue` shows its current unit. Keep it unless the user wants it changed, because the unit you pass replaces it. The plan shows `currentUnit` and any change.
+- If a Simpro item with the same part number exists, it is updated (and unarchived) rather than duplicated, and other copies are archived. Point out any archive steps to the user.
+- The plan's `catalogId` is set once the item exists. After a create, take the new `catalogId` from the apply result.
 
 ## Totals
 

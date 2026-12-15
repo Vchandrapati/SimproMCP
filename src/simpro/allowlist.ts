@@ -2,7 +2,8 @@
 // (its API team confirms a token has full access to the company), so this list is
 // the real permission boundary. Real deletes are deliberately absent: removing a
 // line sets its qty to 0, and the one DELETE allowed releases a lock. Jobs are read only. PUT on a line
-// list is absent too, because it can replace every line in a cost centre.
+// list is absent too, because it can replace every line in a cost centre. Catalogue items can be
+// created and updated (and duplicates archived), but vendor links and items are never deleted.
 
 const ID = "\\d+";
 const QUOTE = `quotes/${ID}`;
@@ -14,6 +15,7 @@ const READABLE_LINES = "(catalogs|oneOffs|labor|serviceFees|prebuilds)";
 const JOB = `jobs/${ID}`;
 const JOB_SECTION = `${JOB}/sections/${ID}`;
 const JOB_COST_CENTRE = `${JOB_SECTION}/costCenters/${ID}`;
+const CATALOG = `catalogs/${ID}`;
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
@@ -37,7 +39,12 @@ const RULES: Record<Method, string[]> = {
         `${JOB_COST_CENTRE}/${READABLE_LINES}/`,
         `${JOB_COST_CENTRE}/${READABLE_LINES}/${ID}`,
         "catalogs/",
-        `catalogs/${ID}`,
+        CATALOG,
+        "catalogGroups/",
+        "setup/customFields/catalogs/",
+        "setup/materials/uoms/",
+        "vendors/",
+        `vendors/${ID}`,
         "setup/accounts/costCenters/",
         "setup/labor/serviceFees/",
         "setup/labor/laborRates/",
@@ -49,12 +56,18 @@ const RULES: Record<Method, string[]> = {
         `${SECTION}/costCenters/`,
         `${COST_CENTRE}/${WRITABLE_LINES}/`,
         `${COST_CENTRE}/${WRITABLE_LINES}/multiple/`,
+        "catalogs/",
+        "catalogGroups/",
+        `${CATALOG}/vendors/`,
     ],
     PATCH: [
         `${QUOTE}/sections/multiple/`,
         COST_CENTRE,
         `${COST_CENTRE}/${WRITABLE_LINES}/${ID}`,
         `${COST_CENTRE}/${WRITABLE_LINES}/multiple/`,
+        CATALOG,
+        `${CATALOG}/vendors/${ID}`,
+        `${CATALOG}/customFields/${ID}`,
     ],
     DELETE: [
         `${QUOTE}/lock/`,

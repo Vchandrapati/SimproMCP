@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+import { supabaseCatalogueData, type CatalogueData } from "./catalogue/priceFiles.ts";
 import type { AuditLog } from "./quotes/apply.ts";
 import { SimproClient } from "./simpro/client.ts";
 
@@ -49,10 +50,19 @@ export function personForToken(token: string, configured = process.env.SIMPRO_MC
     return match;
 }
 
-export function supabaseAudit(): AuditLog {
-    const db = createClient(required("NEXT_PUBLIC_SUPABASE_URL"), required("SUPABASE_SERVICE_ROLE_KEY"), {
+function supabaseService() {
+    return createClient(required("NEXT_PUBLIC_SUPABASE_URL"), required("SUPABASE_SERVICE_ROLE_KEY"), {
         auth: { persistSession: false, autoRefreshToken: false },
     });
+}
+
+/** Price files, suppliers, brand aliases and the catalogue push log, in the CAVInternalTools project. */
+export function catalogueData(): CatalogueData {
+    return supabaseCatalogueData(supabaseService());
+}
+
+export function supabaseAudit(): AuditLog {
+    const db = supabaseService();
     return {
         async start({ planId, quoteId, requestedBy, steps }) {
             const { data, error } = await db
