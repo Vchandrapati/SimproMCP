@@ -34,6 +34,8 @@ test("allows the writes the tools need", () => {
         ["PATCH", "catalogs/1/vendors/7"],
         ["PATCH", "catalogs/1/customFields/38"],
         ["DELETE", "catalogs/1/vendors/7"],
+        ["PATCH", "catalogs/multiple/"],
+        ["PATCH", "catalogs/1/vendors/multiple/"],
     ]) {
         assert.equal(isAllowed(method, path), true, `${method} ${path}`);
     }
@@ -63,6 +65,8 @@ test("blocks real deletes, PUT, and everything outside quote and catalogue editi
         ["POST", "vendors/"],
         ["PATCH", "vendors/7"],
         ["POST", "catalogs/1/vendors/multiple/"],
+        ["PATCH", "catalogs/1/customFields/multiple/"],
+        ["PUT", "catalogs/multiple/"],
         ["POST", `${CC}/prebuilds/`],
         ["PATCH", `${CC}/prebuilds/4`],
         ["GET", "customers/"],
@@ -113,6 +117,16 @@ test("reads every page and retries after a rate limit", async () => {
     }) as unknown as typeof fetch, async () => {});
     assert.deepEqual(await client.getAll("catalogs/"), [{ ID: 1 }, { ID: 2 }]);
     assert.equal(calls, 3);
+});
+
+test("getAllParallel keeps page order however the pages finish, and refuses too many pages", async () => {
+    const client = new SimproClient({ baseUrl: "https://x.simprosuite.com", companyId: 0, token: "t" }, (async (url: URL) => {
+        const page = Number(url.searchParams.get("page"));
+        await new Promise((done) => setTimeout(done, (7 - page) * 3));
+        return new Response(JSON.stringify([{ ID: page }]), { headers: { "result-pages": "6" } });
+    }) as unknown as typeof fetch, async () => {});
+    assert.deepEqual(await client.getAllParallel("catalogs/", {}, 10, 3), [1, 2, 3, 4, 5, 6].map((ID) => ({ ID })));
+    await assert.rejects(client.getAllParallel("catalogs/", {}, 5), /more than 5 pages/);
 });
 
 test("errors don't include the token", async () => {

@@ -140,8 +140,9 @@ Say so plainly rather than working around these:
 
 ## Adding items to the catalogue
 
-`plan_catalogue_item` adds a missing item to the Simpro catalogue, or brings its existing record up to date. `plan_supplier_removal` takes a supplier off an item. Like quote changes, both only plan. Always show the user every step and warning, and call `apply_catalogue_item` only after they approve.
+`plan_catalogue_item` adds a missing item to the Simpro catalogue, or brings its existing record up to date. `plan_supplier_removal` takes a supplier off an item, and `plan_price_list_reconcile` brings a whole supplier in line with its price list. Like quote changes, these only plan. Always show the user every step and warning, and call `apply_catalogue_item` only after they approve.
 
+- **After a new price list is uploaded:** run `plan_price_list_reconcile` with the supplier's name or `supplierId`. Show the user the counts, every price change (with its percentage) and every EOL item, and the `needsReview` list. Point out big price jumps and EOL items that look like renamed parts rather than discontinued ones. To leave items out, plan again with `excludeCatalogIds`; to do only prices or only EOL, pass `eol: false` or `prices: false`. After applying, if `remaining` isn't zero or anything failed, plan again. Items under `needsReview` that another supplier still sells can be handled with `plan_supplier_removal`.
 - **Taking a supplier off:** use the `catalogId` and the supplier's `supplierId` from `search_catalogue`. If it's the default supplier and there are several others, ask the user which becomes the default and pass `newDefaultVendorId`. The item's cost moves to the new default's price, so point that out.
 
 - **In the price files:** find the item with `search_price_files` and plan it with its `supplierProductId`. It goes into its brand's group, with the supplier as a vendor at the price-file price.

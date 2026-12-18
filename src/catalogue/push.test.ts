@@ -123,6 +123,22 @@ function fakeData(rows: PriceFileRow[] = [row()], aliases: Record<string, string
         async logFinish(_id, outcome) {
             finished.push(outcome);
         },
+        async suppliers() {
+            return [];
+        },
+        async productsForCodes() {
+            return [];
+        },
+        async similarProducts() {
+            return [];
+        },
+        async brandsListed() {
+            return new Set<string>();
+        },
+        async logBatch() {
+            return [];
+        },
+        async finishBatch() {},
     };
     return { data, started, finished, state };
 }
@@ -268,6 +284,7 @@ test("a failed step stops the push, reports what was written and logs the failur
     simpro.fail.path = /vendors\/$/;
     const applied = await applyCatalogueItem(simpro.client, db.data, plan.planToken!, PERSON, SECRET, NOW);
     assert.equal(applied.outcome, "failed");
+    if (!("notWritten" in applied)) return assert.fail("expected a failed push result");
     assert.deepEqual(applied.written, ["Create catalogue item AXM761"]);
     assert.equal(applied.notWritten?.length, 2);
     assert.equal(db.finished[0].outcome, "failed");

@@ -7,7 +7,8 @@
 // - a one-off is a brand and part that aren't in the price files. A new one is created
 //   in the Tender Items group. Typing a part that is in the price files is refused, so
 //   it is pushed from its price-file row instead.
-// It also takes a supplier off an item (planSupplierRemoval), applied the same way.
+// It also takes a supplier off an item (planSupplierRemoval), and applies price-list
+// reconcile plans (reconcilePush.ts), the same way.
 // Nothing is written until the user has seen the plan and it is applied with its token.
 
 import { createHash, randomUUID } from "node:crypto";
@@ -19,6 +20,7 @@ import {
     type PushPlan, type PushProduct, type PushStep, type SimproGroup, type SimproItem, type SimproUnit,
 } from "./plan.ts";
 import { brandKey, type CatalogueData, type PriceFileRow } from "./priceFiles.ts";
+import { applyPriceListReconcile, type ReconcileSource } from "./reconcilePush.ts";
 
 export type OneOffInput = { brand: string; mpn: string; description: string; priceExGst?: number | null; vendorId?: number | null };
 /**
@@ -34,7 +36,7 @@ type SignedCataloguePlan = {
     kind: "catalogue";
     version: 1;
     planId: string;
-    source: PushSource | RemovalSource;
+    source: PushSource | RemovalSource | ReconcileSource;
     planHash: string;
     createdBy: string;
     expiresAt: number;
@@ -325,6 +327,7 @@ export async function applyCatalogueItem(client: SimproClient, data: CatalogueDa
     if (signed.createdBy !== person) throw new PlanRefused("This plan was created by a different user.");
 
     if ("removeVendor" in signed.source) return applyRemoval(client, data, signed.source, signed.planHash, person);
+    if ("reconcile" in signed.source) return applyPriceListReconcile(client, data, signed.source, signed.planHash, person, now);
 
     // Planned again from scratch: anything different from what the user approved stops it.
     const { resolved, plan } = await planFor(client, data, signed.source, sydneyToday(new Date(now)));

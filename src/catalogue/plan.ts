@@ -151,7 +151,7 @@ export function catalogueName(product: Pick<PushProduct, "brand" | "mpn" | "desc
         .join(" • ");
 }
 
-function samePrice(a: number | null | undefined, b: number | null | undefined): boolean {
+export function samePrice(a: number | null | undefined, b: number | null | undefined): boolean {
     if (a == null || b == null) return a == b;
     return Math.abs(Number(a) - Number(b)) < 0.005;
 }

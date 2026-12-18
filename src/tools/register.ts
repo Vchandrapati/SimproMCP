@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { catalogueData, planSecret, simproClient, supabaseAudit, writesEnabled } from "../config.ts";
 import { applyCatalogueItem, planCatalogueItem, planSupplierRemoval, type PushSource } from "../catalogue/push.ts";
+import { findSupplier, planPriceListReconcile } from "../catalogue/reconcilePush.ts";
 import { applyQuotePlan } from "../quotes/apply.ts";
 import { readQuoteLog } from "../quotes/history.ts";
 import { MAX_OPERATIONS, OperationList } from "../quotes/operations.ts";
@@ -310,10 +311,40 @@ export function registerTools(server: McpServer) {
     );
 
     server.registerTool(
+        "plan_price_list_reconcile",
+        {
+            title: "Plan bringing the catalogue in line with a supplier's price list",
+            description: "After a supplier's new price list is uploaded, compare every active Simpro item linked to that supplier with the list, without writing anything. "
+                + "Price changes update the supplier's price on the item (and the item's cost when that supplier is the default). "
+                + "Parts gone from the list (EOL) are retired the way staff do it by hand: part number ***EOL***, cost $0, archived, with the supplier link kept so the item can be brought back. "
+                + "Items another supplier still sells, several matching rows, a different brand or no price in the list are only listed under needsReview / noPriceInList. "
+                + "Show the user the counts, every price change and EOL item and the review list; leave items out with excludeCatalogIds, or limit to prices or EOL. "
+                + "Call apply_catalogue_item only after they approve. Large lists are applied in batches: plan again after each apply for the rest.",
+            inputSchema: z.object({
+                supplier: z.union([z.number().int().positive(), z.string().min(1)]).describe("The price-list supplier: its supplierId (from search_price_files) or name, e.g. \"Altronics\"."),
+                excludeCatalogIds: z.array(z.number().int().positive()).max(2000).optional().describe("Items to leave alone."),
+                prices: z.boolean().optional().describe("Include price changes (default true)."),
+                eol: z.boolean().optional().describe("Include EOL retirements (default true)."),
+            }),
+            annotations: { readOnlyHint: true },
+        },
+        async ({ supplier, excludeCatalogIds, prices, eol }, context) => {
+            try {
+                requireWrites();
+                const data = catalogueData();
+                const { supplierId } = findSupplier(await data.suppliers(), supplier);
+                return ok(await planPriceListReconcile(simproClient(), data, { reconcile: { supplierId, excludeCatalogIds, prices, eol } }, who(context as Context), planSecret()));
+            } catch (error) {
+                return failure(error);
+            }
+        },
+    );
+
+    server.registerTool(
         "apply_catalogue_item",
         {
             title: "Apply a planned catalogue change",
-            description: "Write an approved plan_catalogue_item or plan_supplier_removal plan to the Simpro catalogue. Only call this after the user has seen the plan and approved it. It plans again first and refuses if anything differs from what was shown. If a step fails, it stops and reports which steps were written.",
+            description: "Write an approved plan_catalogue_item, plan_supplier_removal or plan_price_list_reconcile plan to the Simpro catalogue. Only call this after the user has seen the plan and approved it. It plans again first and refuses if anything differs from what was shown. If a step fails, it stops and reports which steps were written.",
             inputSchema: z.object({ planToken: z.string().min(1) }),
             annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
         },

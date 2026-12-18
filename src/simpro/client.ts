@@ -132,6 +132,26 @@ export class SimproClient {
         throw new TooManyResults(`${path} has more than ${maxPages} pages; narrow the search`);
     }
 
+    /**
+     * Like getAll, but after the first page the rest are read `concurrency` at a time. For
+     * slow lists (the catalogue with supplier links takes ~3s a page); the rate limit still holds.
+     */
+    async getAllParallel<T>(path: string, params?: Params, maxPages = MAX_PAGES, concurrency = 6): Promise<T[]> {
+        const first = await this.send("GET", path, { ...params, pageSize: PAGE_SIZE, page: 1 });
+        const rows: T[] = await this.json<T[]>(first, path);
+        const pages = Number(first.headers.get("result-pages") ?? 1);
+        if (pages > maxPages) throw new TooManyResults(`${path} has more than ${maxPages} pages; narrow the search`);
+        const rest: T[][] = new Array(Math.max(0, pages - 1));
+        let next = 2;
+        await Promise.all(Array.from({ length: Math.min(concurrency, rest.length) }, async () => {
+            while (next <= pages) {
+                const page = next++;
+                rest[page - 2] = await this.json<T[]>(await this.send("GET", path, { ...params, pageSize: PAGE_SIZE, page }), path);
+            }
+        }));
+        return rows.concat(...rest);
+    }
+
     async post<T>(path: string, body?: unknown): Promise<T> {
         return this.json<T>(await this.send("POST", path, undefined, body), path);
     }

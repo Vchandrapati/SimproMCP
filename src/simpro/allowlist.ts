@@ -4,7 +4,8 @@
 // line sets its qty to 0, and the one DELETE allowed releases a lock. Jobs are read only. PUT on a line
 // list is absent too, because it can replace every line in a cost centre. Catalogue items can be
 // created and updated (and duplicates archived), but never deleted. The only other DELETE removes a
-// supplier from a catalogue item, and only through an approved plan.
+// supplier from a catalogue item, and only through an approved plan. Catalogue items and their
+// supplier prices can also be updated in bulk (PATCH only) for price-list reconciles.
 
 const ID = "\\d+";
 const QUOTE = `quotes/${ID}`;
@@ -69,6 +70,9 @@ const RULES: Record<Method, string[]> = {
         CATALOG,
         `${CATALOG}/vendors/${ID}`,
         `${CATALOG}/customFields/${ID}`,
+        // Bulk updates for price-list reconciles. PATCH only: nothing is created in bulk.
+        "catalogs/multiple/",
+        `${CATALOG}/vendors/multiple/`,
     ],
     DELETE: [
         `${QUOTE}/lock/`,
