@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { catalogueData, planSecret, simproClient, supabaseAudit, writesEnabled } from "../config.ts";
-import { applyCatalogueItem, planCatalogueItem, type PushSource } from "../catalogue/push.ts";
+import { applyCatalogueItem, planCatalogueItem, planSupplierRemoval, type PushSource } from "../catalogue/push.ts";
 import { applyQuotePlan } from "../quotes/apply.ts";
 import { readQuoteLog } from "../quotes/history.ts";
 import { MAX_OPERATIONS, OperationList } from "../quotes/operations.ts";
@@ -262,7 +262,7 @@ export function registerTools(server: McpServer) {
                 + "Give oneOff only for a brand and part that aren't in the price files: a new one-off is created in the Tender Items group. A one-off whose part is in the price files is refused with the matching supplierProductIds. "
                 + "You choose the unit of measure, and ask the user first if you aren't sure. "
                 + "The catalogue name is formatted as \"Brand • MPN • DESCRIPTION\", like the website's description formatter. "
-                + "An existing Simpro item with the same part number is updated rather than duplicated, and other copies are archived. Nothing is ever deleted. "
+                + "An existing Simpro item with the same part number is updated rather than duplicated, and other copies are archived. Items are never deleted; a duplicate Simpro vendor for the same supplier is taken off the item. "
                 + "Always show the user every step and warning, and call apply_catalogue_item only after they approve.",
             inputSchema: z.object({
                 supplierProductId: z.number().int().positive().optional(),
@@ -285,12 +285,37 @@ export function registerTools(server: McpServer) {
     );
 
     server.registerTool(
+        "plan_supplier_removal",
+        {
+            title: "Plan taking a supplier off a catalogue item",
+            description: "Work out how to take one supplier off a catalogue item, without writing anything. Get catalogId and the supplier's vendorId (supplierId) from search_catalogue. "
+                + "If the supplier is the default and the item has other suppliers, another becomes the default first and the item's cost follows its price: "
+                + "with one other supplier it is chosen automatically, otherwise ask the user which and pass newDefaultVendorId. The item itself is never deleted. "
+                + "Always show the user every step and warning, and call apply_catalogue_item only after they approve.",
+            inputSchema: z.object({
+                catalogId: z.number().int().positive(),
+                vendorId: z.number().int().positive().describe("The supplier to take off, as supplierId in search_catalogue."),
+                newDefaultVendorId: z.number().int().positive().optional().describe("Only when taking off the default supplier and the item has several others."),
+            }),
+            annotations: { readOnlyHint: true },
+        },
+        async ({ catalogId, vendorId, newDefaultVendorId }, context) => {
+            try {
+                requireWrites();
+                return ok(await planSupplierRemoval(simproClient(), { removeVendor: { catalogId, vendorId, newDefaultVendorId } }, who(context as Context), planSecret()));
+            } catch (error) {
+                return failure(error);
+            }
+        },
+    );
+
+    server.registerTool(
         "apply_catalogue_item",
         {
             title: "Apply a planned catalogue change",
-            description: "Write an approved plan_catalogue_item plan to the Simpro catalogue. Only call this after the user has seen the plan and approved it. It plans again first and refuses if anything differs from what was shown. If a step fails, it stops and reports which steps were written.",
+            description: "Write an approved plan_catalogue_item or plan_supplier_removal plan to the Simpro catalogue. Only call this after the user has seen the plan and approved it. It plans again first and refuses if anything differs from what was shown. If a step fails, it stops and reports which steps were written.",
             inputSchema: z.object({ planToken: z.string().min(1) }),
-            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+            annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
         },
         async ({ planToken }, context) => {
             try {

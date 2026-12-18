@@ -33,6 +33,7 @@ test("allows the writes the tools need", () => {
         ["POST", "catalogs/1/vendors/"],
         ["PATCH", "catalogs/1/vendors/7"],
         ["PATCH", "catalogs/1/customFields/38"],
+        ["DELETE", "catalogs/1/vendors/7"],
     ]) {
         assert.equal(isAllowed(method, path), true, `${method} ${path}`);
     }
@@ -54,7 +55,7 @@ test("blocks real deletes, PUT, and everything outside quote and catalogue editi
         ["PATCH", "quotes/1"],
         ["POST", "quotes/"],
         ["DELETE", "catalogs/1"],
-        ["DELETE", "catalogs/1/vendors/7"],
+        ["DELETE", "catalogs/1/vendors/"],
         ["DELETE", "catalogs/1/customFields/38"],
         ["DELETE", "catalogGroups/3"],
         ["PATCH", "catalogGroups/3"],

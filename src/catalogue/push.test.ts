@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { SimproClient } from "../simpro/client.ts";
 import { signPlan } from "../quotes/planToken.ts";
 import type { CatalogueData, PriceFileRow, PushLogFinish, PushLogStart } from "./priceFiles.ts";
-import { applyCatalogueItem, planCatalogueItem } from "./push.ts";
+import { applyCatalogueItem, planCatalogueItem, planSupplierRemoval } from "./push.ts";
 
 type Raw = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -66,7 +66,21 @@ function fakeSimpro(start: { items?: Raw[]; groups?: Raw[]; vendors?: Raw[] } = 
             item.Vendors.push({ Vendor: { ID: body.Vendor, Name: "vendor" }, VendorPartNo: body.VendorPartNo, NettPrice: body.NettPrice, Default: body.Default });
             return json({}, 201);
         }
-        if (method === "PATCH" && item) return json(undefined, 204);
+        if (method === "GET" && /^catalogs\/\d+$/.test(path)) return item ? json(item) : json({ errors: [{ message: "Catalog item not found." }] }, 404);
+        if (method === "PATCH" && /^catalogs\/\d+\/vendors\/\d+$/.test(path) && item) {
+            const link = item.Vendors.find((v: Raw) => v.Vendor?.ID === Number(path.split("/")[3]));
+            if (link) Object.assign(link, body);
+            if (body.Default === true) for (const v of item.Vendors) if (v !== link) v.Default = false;
+            return json(undefined, 204);
+        }
+        if (method === "PATCH" && item) {
+            if (path.split("/").length === 2) Object.assign(item, body);
+            return json(undefined, 204);
+        }
+        if (method === "DELETE" && /^catalogs\/\d+\/vendors\/\d+$/.test(path) && item) {
+            item.Vendors = item.Vendors.filter((v: Raw) => v.Vendor?.ID !== Number(path.split("/")[3]));
+            return json(undefined, 204);
+        }
         return json({ errors: [{ message: `fake has no ${method} ${path}` }] }, 404);
     }) as typeof fetch;
     const client = new SimproClient({ baseUrl: "https://fake.simprosuite.com", companyId: 0, token: "t" }, fetchImpl, async () => {});
@@ -260,18 +274,60 @@ test("a failed step stops the push, reports what was written and logs the failur
     assert.match(db.finished[0].error ?? "", /Rejected by the fake/);
 });
 
-test("a duplicate vendor link is reported and never deleted", async () => {
+test("a duplicate vendor link is taken off after the real supplier is added", async () => {
     const existing = {
         ID: 128665, PartNo: "AXM761", Name: "Netgear • AXM761 • 10GBASE-SR SFP+ TRANSCEIVER", Manufacturer: "Netgear", Archived: false,
-        IsInventory: true, TradePrice: 175.5, Group: { ID: 760, Name: "Netgear", ParentGroup: null }, SearchTerm: "",
+        IsInventory: true, TradePrice: 175.5, Group: { ID: 760, Name: "Netgear", ParentGroup: null }, SearchTerm: "", UOM: { ID: 1, Name: "Each" },
         Vendors: [{ Vendor: { ID: 210, Name: "NAS Australia" }, VendorPartNo: "AXM761", Default: true, NettPrice: 175.5 }], CustomFields: [],
     };
     const simpro = fakeSimpro({ items: [existing] });
     const db = fakeData([row({ simproVendorId: 50, simproVendorAliasIds: [210], supplierName: "NAS" })]);
     const plan = await planCatalogueItem(simpro.client, db.data, { supplierProductId: 77 }, PERSON, SECRET, NOW);
-    assert.ok(plan.warnings.some((w) => w.includes("NAS Australia")));
+    assert.ok(plan.steps.some((s) => s.step.includes('Remove duplicate vendor "NAS Australia"')));
     await applyCatalogueItem(simpro.client, db.data, plan.planToken!, PERSON, SECRET, NOW);
-    assert.equal(simpro.writes.some((w) => w.startsWith("DELETE")), false);
+    assert.deepEqual(simpro.writes, ["POST catalogs/128665/vendors/", "DELETE catalogs/128665/vendors/210", "PATCH catalogs/128665/customFields/38"]);
+    assert.deepEqual(simpro.items[0].Vendors.map((v: Raw) => v.Vendor.ID), [50]);
+});
+
+function supplied(vendors: Raw[]) {
+    return {
+        ID: 300, PartNo: "WR-1", Name: "Williams AV • WR-1 • RECEIVER", Manufacturer: "Williams AV", Archived: false, IsInventory: true,
+        TradePrice: 100, Group: { ID: 1, Name: "Williams AV", ParentGroup: null }, SearchTerm: "", UOM: { ID: 1, Name: "Each" }, CustomFields: [], Vendors: vendors,
+    };
+}
+const AMBER = { Vendor: { ID: 9, Name: "Amber Technology" }, VendorPartNo: "WR-1", Default: true, NettPrice: 100 };
+const OTHER = { Vendor: { ID: 19, Name: "AVA Distribution" }, VendorPartNo: "WR1", Default: false, NettPrice: 110 };
+
+test("taking off the default supplier hands default and cost to the other, then takes it off and logs it", async () => {
+    const simpro = fakeSimpro({ items: [supplied([AMBER, OTHER])] });
+    const db = fakeData([]);
+    const plan = await planSupplierRemoval(simpro.client, { removeVendor: { catalogId: 300, vendorId: 9 } }, PERSON, SECRET, NOW);
+    assert.equal(plan.newDefault?.name, "AVA Distribution");
+    assert.deepEqual(simpro.writes, [], "planning writes nothing");
+    const applied = await applyCatalogueItem(simpro.client, db.data, plan.planToken, PERSON, SECRET, NOW);
+    assert.equal(applied.outcome, "vendor_removed");
+    assert.deepEqual(simpro.writes, ["PATCH catalogs/300", "PATCH catalogs/300/vendors/19", "DELETE catalogs/300/vendors/9"]);
+    const after = simpro.items[0];
+    assert.equal(after.TradePrice, 110);
+    assert.deepEqual(after.Vendors.map((v: Raw) => [v.Vendor.ID, v.Default]), [[19, true]]);
+    assert.equal(db.started[0].simproVendorId, 9);
+    assert.equal(db.finished[0].outcome, "vendor_removed");
+});
+
+test("supplier removal refuses without writing when the item's suppliers changed after planning", async () => {
+    const simpro = fakeSimpro({ items: [supplied([AMBER, OTHER])] });
+    const db = fakeData([]);
+    const plan = await planSupplierRemoval(simpro.client, { removeVendor: { catalogId: 300, vendorId: 19 } }, PERSON, SECRET, NOW);
+    simpro.items[0].Vendors[1].NettPrice = 120;
+    await assert.rejects(applyCatalogueItem(simpro.client, db.data, plan.planToken, PERSON, SECRET, NOW), /suppliers changed/);
+    assert.deepEqual(simpro.writes, []);
+    assert.equal(db.started.length, 0);
+});
+
+test("supplier removal is refused for a missing item or a supplier not on it", async () => {
+    const simpro = fakeSimpro({ items: [supplied([AMBER])] });
+    await assert.rejects(planSupplierRemoval(simpro.client, { removeVendor: { catalogId: 999, vendorId: 9 } }, PERSON, SECRET, NOW), /doesn't exist/);
+    await assert.rejects(planSupplierRemoval(simpro.client, { removeVendor: { catalogId: 300, vendorId: 19 } }, PERSON, SECRET, NOW), /isn't a supplier/);
 });
 
 test("a one-off can be given a unit, which is sent on create", async () => {

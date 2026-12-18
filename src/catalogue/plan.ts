@@ -1,8 +1,8 @@
 // Plans how one item is pushed into the Simpro catalogue: a supplier price-file
 // item, or a one-off that isn't in the price files. Pure: push.ts fetches the
 // Simpro records, this decides what to change, and apply sends the steps.
-// Ported from CAVInternalTools (apps/web/src/lib/simpro-catalog-plan.ts), except
-// that this server never deletes: duplicate vendor links are reported, not removed.
+// Ported from CAVInternalTools (apps/web/src/lib/simpro-catalog-plan.ts), plus
+// planVendorRemoval for taking a chosen supplier off an item.
 
 export type PushProduct = {
     brand: string | null;
@@ -13,7 +13,7 @@ export type PushProduct = {
     isActive: boolean;
     vendorId: number | null;
     vendorName: string;
-    /** Duplicate Simpro vendors for this same supplier; their links are reported so staff can remove them. */
+    /** Duplicate Simpro vendors for this same supplier; their links are removed from the item. */
     vendorAliasIds?: number[];
     /** Other spellings of this brand (brand_alias keys mapped to it), e.g. "dante" for Audinate. */
     brandAliases?: string[];
@@ -70,7 +70,8 @@ export type PushStep =
     | { kind: "add_vendor"; body: Record<string, unknown>; label: string }
     | { kind: "update_vendor"; vendorId: number; body: Record<string, unknown>; before: Record<string, unknown>; label: string }
     | { kind: "archive_duplicate"; catalogId: number; body: { Archived: true }; before: Record<string, unknown>; label: string }
-    | { kind: "set_custom_field"; fieldId: number; body: { Value: string }; before: { Value: string | null }; label: string };
+    | { kind: "set_custom_field"; fieldId: number; body: { Value: string }; before: { Value: string | null }; label: string }
+    | { kind: "remove_vendor"; vendorId: number; before: Record<string, unknown>; label: string };
 
 export type PushOutcome = "created" | "updated" | "vendor_added" | "unchanged";
 
@@ -390,8 +391,7 @@ export function planPush(input: {
         return { outcome: "created", matchedBy: null, catalogId: null, currentName: null, currentUnit: null, desired, steps, warnings };
     }
 
-    // Links under a duplicate Simpro vendor for this supplier are left alone (this server
-    // never deletes) and reported, so staff can remove them and the supplier is listed once.
+    // Links under a duplicate Simpro vendor for this supplier are removed, so it is listed once.
     const aliasIds = new Set((product.vendorAliasIds ?? []).filter((id) => id !== product.vendorId));
     const strays = item.Vendors.filter((v) => v.Vendor && aliasIds.has(v.Vendor.ID));
     const kept = item.Vendors.filter((v) => !strays.includes(v));
@@ -455,8 +455,7 @@ export function planPush(input: {
         });
     }
     if (tradeChanges) {
-        // Duplicate links stay on the item, so their prices are kept too.
-        for (const other of item.Vendors) {
+        for (const other of kept) {
             if (!other.Vendor || other.Vendor.ID === product.vendorId || other.NettPrice == null) continue;
             steps.push({
                 kind: "update_vendor", vendorId: other.Vendor.ID, body: { NettPrice: other.NettPrice }, before: { NettPrice: other.NettPrice },
@@ -464,9 +463,13 @@ export function planPush(input: {
             });
         }
     }
+    // Taken off after this supplier's own link is in place, so the item never loses its supplier.
     for (const stray of strays) {
-        warnings.push(`Item #${item.ID} also lists "${stray.Vendor!.Name}", a duplicate Simpro vendor for ${product.vendorName}. `
-            + "This server doesn't delete, so remove that supplier from the item in Simpro by hand.");
+        steps.push({
+            kind: "remove_vendor", vendorId: stray.Vendor!.ID,
+            before: { Vendor: stray.Vendor!.Name, VendorPartNo: stray.VendorPartNo, NettPrice: stray.NettPrice, Default: stray.Default },
+            label: `Remove duplicate vendor "${stray.Vendor!.Name}" (same supplier as ${product.vendorName})`,
+        });
     }
 
     for (const duplicate of archiving) {
@@ -493,4 +496,90 @@ export function planPush(input: {
     const onlyAdded = steps.every((s) => s.kind === "add_vendor" || s.kind === "set_custom_field");
     const outcome: PushOutcome = !hasChanges ? "unchanged" : onlyAdded ? "vendor_added" : "updated";
     return { outcome, matchedBy: match.matchedBy, catalogId: item.ID, currentName: item.Name, currentUnit: item.UOM?.Name ?? null, desired, steps, warnings };
+}
+
+export type RemovalPlan = {
+    catalogId: number;
+    currentName: string;
+    partNo: string;
+    manufacturer: string | null;
+    removing: { vendorId: number; name: string; partNo: string | null; price: number | null; wasDefault: boolean };
+    /** The supplier that becomes the default, when the default is the one taken off. */
+    newDefault: { vendorId: number; name: string; price: number } | null;
+    steps: PushStep[];
+    warnings: string[];
+};
+
+/**
+ * Takes one supplier off a catalogue item. When it is the default, another supplier
+ * becomes the default first (the only other one, or `newDefaultVendorId`), and the
+ * item's cost follows that supplier's price. Taking the link off is the last step, so
+ * a failure part way never leaves the item without a default.
+ */
+export function planVendorRemoval(rawItem: SimproItem, vendorId: number, newDefaultVendorId?: number | null): RemovalPlan {
+    const item = clean(rawItem);
+    const link = item.Vendors.find((v) => v.Vendor?.ID === vendorId);
+    if (!link || !link.Vendor) {
+        const listed = item.Vendors.filter((v) => v.Vendor).map((v) => `${v.Vendor!.Name} (#${v.Vendor!.ID})`).join(", ") || "none";
+        throw new PushBlocked(`Vendor #${vendorId} isn't a supplier on item #${item.ID}. Its suppliers are: ${listed}.`);
+    }
+    const name = link.Vendor.Name;
+    const others = item.Vendors.filter((v) => v !== link && v.Vendor);
+    const warnings: string[] = [];
+    const steps: PushStep[] = [];
+    let newDefault: RemovalPlan["newDefault"] = null;
+
+    if (newDefaultVendorId != null && !link.Default) {
+        throw new PushBlocked(`${name} isn't the default supplier on item #${item.ID}, so there is no new default to choose. Leave newDefaultVendorId out.`);
+    }
+    if (link.Default && others.length) {
+        const choice = newDefaultVendorId != null
+            ? others.find((v) => v.Vendor!.ID === newDefaultVendorId)
+            : others.length === 1 ? others[0] : undefined;
+        if (!choice) {
+            const listed = others.map((v) => `${v.Vendor!.Name} (#${v.Vendor!.ID}) at $${Number(v.NettPrice ?? 0).toFixed(2)}`).join(", ");
+            throw new PushBlocked(newDefaultVendorId != null
+                ? `Vendor #${newDefaultVendorId} isn't another supplier on item #${item.ID}. Choose one of: ${listed}.`
+                : `${name} is the default supplier on item #${item.ID}. Choose which supplier becomes the default with newDefaultVendorId: ${listed}.`);
+        }
+        if (!(Number(choice.NettPrice) > 0)) {
+            throw new PushBlocked(`${choice.Vendor!.Name} has no price on item #${item.ID}, so it can't become the default supplier. Set its price first.`);
+        }
+        const price = Number(choice.NettPrice);
+        newDefault = { vendorId: choice.Vendor!.ID, name: choice.Vendor!.Name, price };
+        // TradePrice follows the default supplier. Changing it rescales every vendor's
+        // price, so each remaining supplier's price is sent again straight after.
+        const tradeChanges = !samePrice(item.TradePrice, price);
+        if (tradeChanges) {
+            steps.push({ kind: "update_item", catalogId: item.ID, body: { TradePrice: price }, before: { TradePrice: item.TradePrice }, label: `Update item #${item.ID}: TradePrice` });
+        }
+        steps.push({
+            kind: "update_vendor", vendorId: choice.Vendor!.ID,
+            body: tradeChanges ? { NettPrice: price, Default: true } : { Default: true },
+            before: tradeChanges ? { NettPrice: choice.NettPrice, Default: false } : { Default: false },
+            label: `Make ${choice.Vendor!.Name} the default supplier at $${price.toFixed(2)}`,
+        });
+        if (tradeChanges) {
+            for (const other of others) {
+                if (other === choice || other.NettPrice == null) continue;
+                steps.push({
+                    kind: "update_vendor", vendorId: other.Vendor!.ID, body: { NettPrice: other.NettPrice }, before: { NettPrice: other.NettPrice },
+                    label: `Keep ${other.Vendor!.Name} at $${Number(other.NettPrice).toFixed(2)} (Simpro rescales vendor prices when the cost changes)`,
+                });
+            }
+        }
+    }
+    if (!others.length) warnings.push(`${name} is the only supplier on item #${item.ID}, so it will have no supplier. Its cost stays at $${Number(item.TradePrice ?? 0).toFixed(2)}.`);
+    if (item.Archived) warnings.push(`Item #${item.ID} is archived.`);
+
+    steps.push({
+        kind: "remove_vendor", vendorId,
+        before: { Vendor: name, VendorPartNo: link.VendorPartNo, NettPrice: link.NettPrice, Default: link.Default },
+        label: `Remove ${name} from item #${item.ID}`,
+    });
+    return {
+        catalogId: item.ID, currentName: item.Name, partNo: item.PartNo, manufacturer: item.Manufacturer,
+        removing: { vendorId, name, partNo: link.VendorPartNo, price: link.NettPrice, wasDefault: link.Default },
+        newDefault, steps, warnings,
+    };
 }

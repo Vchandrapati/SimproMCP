@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { NEW_GROUP_ID, PushBlocked, catalogueName, chooseMatch, cleanSearchTerm, codePattern, planPush, realCode, sameBrand, type PushProduct, type SimproGroup, type SimproItem } from "./plan.ts";
+import { NEW_GROUP_ID, PushBlocked, catalogueName, planVendorRemoval, chooseMatch, cleanSearchTerm, codePattern, planPush, realCode, sameBrand, type PushProduct, type SimproGroup, type SimproItem } from "./plan.ts";
 
 const TODAY = "2026-12-10";
 const UNITS = [{ ID: 1, Name: "Each" }, { ID: 35, Name: "Length" }, { ID: 3, Name: "Metre" }, { ID: 2, Name: "Pair" }];
@@ -86,22 +86,23 @@ test("with vendors but no default, this supplier becomes the default", () => {
     assert.deepEqual(update && update.kind === "update_item" && update.body, { TradePrice: 175.5 });
 });
 
-test("reports a duplicate vendor for the same supplier instead of removing it", () => {
+test("removes a duplicate vendor for the same supplier after adding the real one", () => {
     const nas = { ...product, vendorId: 50, vendorName: "NAS", vendorAliasIds: [210] };
     const stray = item({ Vendors: [{ Vendor: { ID: 210, Name: "NAS Australia" }, VendorPartNo: "AXM761", Default: true, NettPrice: 175.5 }] });
     const result = plan([stray], [], [group], nas);
-    assert.deepEqual(result.steps.map((s) => s.kind), ["add_vendor", "set_custom_field"]);
+    assert.deepEqual(result.steps.map((s) => s.kind), ["add_vendor", "remove_vendor", "set_custom_field"]);
     const add = result.steps[0];
     assert.equal(add.kind === "add_vendor" && add.body.Default, true);
-    assert.ok(result.warnings.some((w) => w.includes("NAS Australia") && w.includes("by hand")));
+    const remove = result.steps[1];
+    assert.equal(remove.kind === "remove_vendor" && remove.vendorId, 210);
 });
 
-test("a duplicate vendor's price is kept when TradePrice changes", () => {
+test("a duplicate vendor being removed doesn't get its price re-sent", () => {
     const nas = { ...product, vendorId: 50, vendorName: "NAS", vendorAliasIds: [210] };
     const stray = item({ TradePrice: 150, Vendors: [{ Vendor: { ID: 210, Name: "NAS Australia" }, VendorPartNo: "AXM761", Default: true, NettPrice: 150 }] });
     const result = plan([stray], [], [group], nas);
-    const keep = result.steps.find((s) => s.kind === "update_vendor" && s.vendorId === 210);
-    assert.deepEqual(keep && keep.kind === "update_vendor" && keep.body, { NettPrice: 150 });
+    assert.equal(result.steps.some((s) => s.kind === "update_vendor" && s.vendorId === 210), false);
+    assert.ok(result.steps.some((s) => s.kind === "remove_vendor" && s.vendorId === 210));
 });
 
 test("a non-default vendor's price is updated without touching TradePrice", () => {
@@ -451,4 +452,50 @@ test("an asked-for unit replaces the existing one", () => {
 
 test("an unknown unit is refused with the units Simpro has", () => {
     assert.throws(() => plan([], [], [group], { ...product, unit: "Box" }), /no unit of measure called "Box".*Each, Length, Metre, Pair/);
+});
+
+const ABA = { Vendor: { ID: 12, Name: "Audio Brands" }, VendorPartNo: "AXM761", Default: true, NettPrice: 175.5 };
+const TAG = { Vendor: { ID: 72, Name: "TAG" }, VendorPartNo: "AXM-761", Default: false, NettPrice: 160 };
+const JANDS = { Vendor: { ID: 40, Name: "Jands" }, VendorPartNo: "AXM761", Default: false, NettPrice: 190 };
+
+test("taking off a supplier that isn't the default only takes it off", () => {
+    const result = planVendorRemoval(item({ Vendors: [ABA, TAG] }), 72);
+    assert.deepEqual(result.steps.map((s) => s.kind), ["remove_vendor"]);
+    assert.equal(result.newDefault, null);
+    assert.deepEqual(result.removing, { vendorId: 72, name: "TAG", partNo: "AXM-761", price: 160, wasDefault: false });
+});
+
+test("taking off the default makes the only other supplier default, moves the cost and keeps prices", () => {
+    const result = planVendorRemoval(item({ Vendors: [ABA, TAG] }), 12);
+    assert.deepEqual(result.steps.map((s) => s.kind), ["update_item", "update_vendor", "remove_vendor"]);
+    const update = result.steps[0];
+    assert.deepEqual(update.kind === "update_item" && update.body, { TradePrice: 160 });
+    const vendor = result.steps[1];
+    assert.deepEqual(vendor.kind === "update_vendor" && [vendor.vendorId, vendor.body], [72, { NettPrice: 160, Default: true }]);
+    assert.equal(result.newDefault?.name, "TAG");
+});
+
+test("taking off the default with several others needs a new default chosen", () => {
+    const many = item({ Vendors: [ABA, TAG, JANDS] });
+    assert.throws(() => planVendorRemoval(many, 12), /Choose which supplier becomes the default.*TAG \(#72\).*Jands \(#40\)/);
+    const result = planVendorRemoval(many, 12, 40);
+    assert.deepEqual(result.steps.map((s) => s.kind), ["update_item", "update_vendor", "update_vendor", "remove_vendor"]);
+    const keep = result.steps[2];
+    assert.deepEqual(keep.kind === "update_vendor" && [keep.vendorId, keep.body], [72, { NettPrice: 160 }]);
+});
+
+test("the new default must be another priced supplier, and only when the default is taken off", () => {
+    assert.throws(() => planVendorRemoval(item({ Vendors: [ABA, TAG] }), 12, 99), /isn't another supplier/);
+    assert.throws(() => planVendorRemoval(item({ Vendors: [ABA, { ...TAG, NettPrice: 0 }] }), 12), /has no price/);
+    assert.throws(() => planVendorRemoval(item({ Vendors: [ABA, TAG] }), 72, 12), /isn't the default supplier/);
+});
+
+test("taking off the only supplier warns that the item will have none", () => {
+    const result = planVendorRemoval(item({ Vendors: [ABA] }), 12);
+    assert.deepEqual(result.steps.map((s) => s.kind), ["remove_vendor"]);
+    assert.ok(result.warnings.some((w) => w.includes("no supplier")));
+});
+
+test("a vendor that isn't on the item is refused with the item's suppliers", () => {
+    assert.throws(() => planVendorRemoval(item({ Vendors: [ABA, TAG] }), 5), /isn't a supplier.*Audio Brands \(#12\), TAG \(#72\)/);
 });

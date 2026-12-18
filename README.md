@@ -1,6 +1,6 @@
 # Simpro quote MCP server
 
-An MCP server that lets an AI client read and edit Simpro quotes, add items to the Simpro catalogue, and read jobs. It doesn't change jobs, and it never deletes catalogue items or their suppliers.
+An MCP server that lets an AI client read and edit Simpro quotes, add items to the Simpro catalogue, and read jobs. It doesn't change jobs, and it never deletes catalogue items. It can take a supplier off an item, through an approved plan.
 
 ## Tools
 
@@ -16,7 +16,8 @@ An MCP server that lets an AI client read and edit Simpro quotes, add items to t
 | `search_price_files` | Finds items in the supplier price files, with supplier, price and whether the supplier is linked to Simpro |
 | `list_vendors` | Lists active Simpro vendors, for a one-off's supplier |
 | `plan_catalogue_item` | Shows how an item would be added to the catalogue, or its record updated, without writing anything |
-| `apply_catalogue_item` | Writes an approved catalogue plan to Simpro |
+| `plan_supplier_removal` | Shows how a supplier would be taken off a catalogue item, without writing anything |
+| `apply_catalogue_item` | Writes an approved catalogue plan (an item or a supplier removal) to Simpro |
 | `list_lookups` | Lists cost centre types, labour types and service fees |
 | `plan_quote_changes` | Shows the effect of changes without writing anything |
 | `apply_quote_plan` | Writes an approved plan to Simpro |
@@ -42,13 +43,14 @@ This is the Items page "Add to Simpro" from CAVInternalTools. The planner in [`s
 - Names use the website's description formatter: `Brand • MPN • DESCRIPTION`.
 - The model chooses the unit of measure (`unit`: Each, Pair, Metre or Length, required) and is told to ask the user when it isn't sure. The unit is applied even to an existing item, so the plan shows `currentUnit` and `search_catalogue` returns each item's unit. On the website, staff pick the unit in the push dialog, which defaults to keeping the current unit, or Each for new items and items with none.
 - An existing item with the same part number (or supplier part number, or a retired "Brand • MPN •" name) is updated and unarchived instead of duplicated. Other copies are archived, and favourites carry over.
-- Unlike the website, duplicate vendor links for the same supplier aren't removed. The plan warns about them so staff can remove them in Simpro. Their prices are re-sent when the cost changes, so they keep their amounts.
+- Duplicate vendor links for the same supplier (`supplier.simpro_vendor_alias_ids`) are taken off after the supplier's own link is in place, as on the website.
+- `plan_supplier_removal` takes any supplier off an item. If it is the default, another supplier becomes the default first and the item's cost follows that supplier's price, with the other suppliers' prices re-sent so they keep their amounts. With one other supplier it's chosen automatically; with several, `newDefaultVendorId` is required. Taking the link off is always the last step. Apply plans it again and refuses if the item's suppliers changed, and it's logged to `simpro_catalog_push` as `vendor_removed`.
 - Apply plans again and refuses if anything differs from the approved plan. It also checks that the item wasn't created in the meantime.
 - Each apply is logged to `simpro_catalog_push`, with the person in `pushed_by_name`. The row is written as `started` before anything is sent, and nothing is sent if that fails.
 
 ## How changes are kept safe
 
-- **Endpoint allowlist:** Simpro tokens can't be limited, so [`allowlist.ts`](src/simpro/allowlist.ts) is the real permission boundary. Real deletes and `PUT` are blocked before anything is sent. Catalogue items, groups, vendor links and the Price Verified field can be created and updated, but never deleted.
+- **Endpoint allowlist:** Simpro tokens can't be limited, so [`allowlist.ts`](src/simpro/allowlist.ts) is the real permission boundary. Real deletes and `PUT` are blocked before anything is sent. Catalogue items, groups, vendor links and the Price Verified field can be created and updated. The only deletes allowed are releasing a quote lock and taking a supplier off a catalogue item (`catalogs/{id}/vendors/{id}`).
 - **Plan, then apply:** a plan is a signed token that expires after 15 minutes and only works for the person who made it.
 - **Only quotes being built can be edited:** a quote must have the status `Quote: To Be Completed`, be at stage `InProgress`, be open and have no job. Quotes that are sent, in follow up, won or closed are refused at both plan and apply.
 - **Stale plans are refused:** apply stops without writing if the quote's content changed after planning.

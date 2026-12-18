@@ -7,6 +7,7 @@
 // - a one-off is a brand and part that aren't in the price files. A new one is created
 //   in the Tender Items group. Typing a part that is in the price files is refused, so
 //   it is pushed from its price-file row instead.
+// It also takes a supplier off an item (planSupplierRemoval), applied the same way.
 // Nothing is written until the user has seen the plan and it is applied with its token.
 
 import { createHash, randomUUID } from "node:crypto";
@@ -14,7 +15,7 @@ import { SimproError, TooManyResults, type SimproClient } from "../simpro/client
 import { PlanRefused } from "../quotes/plan.ts";
 import { PLAN_LIFETIME_MS, signToken, verifyToken } from "../quotes/planToken.ts";
 import {
-    NEW_GROUP_ID, PRICE_VERIFIED_FIELD, PushBlocked, TENDER_GROUP, catalogueName, chooseMatch, codePattern, normKey, planPush, productCode, realCode,
+    NEW_GROUP_ID, PRICE_VERIFIED_FIELD, PushBlocked, TENDER_GROUP, catalogueName, chooseMatch, codePattern, normKey, planPush, planVendorRemoval, productCode, realCode,
     type PushPlan, type PushProduct, type PushStep, type SimproGroup, type SimproItem, type SimproUnit,
 } from "./plan.ts";
 import { brandKey, type CatalogueData, type PriceFileRow } from "./priceFiles.ts";
@@ -26,12 +27,14 @@ export type OneOffInput = { brand: string; mpn: string; description: string; pri
  */
 export type PushSource = ({ supplierProductId: number } | { oneOff: OneOffInput }) & { unit?: string };
 export type PushMode = "price_file" | "one_off";
+/** Take one supplier off an item; newDefaultVendorId picks the new default when the default is taken off. */
+export type RemovalSource = { removeVendor: { catalogId: number; vendorId: number; newDefaultVendorId?: number | null } };
 
 type SignedCataloguePlan = {
     kind: "catalogue";
     version: 1;
     planId: string;
-    source: PushSource;
+    source: PushSource | RemovalSource;
     planHash: string;
     createdBy: string;
     expiresAt: number;
@@ -51,7 +54,7 @@ export function sydneyToday(now = new Date()): string {
 }
 
 /** A fingerprint of exactly what a plan will do, so apply only writes what was shown. */
-export function planHash(plan: PushPlan): string {
+export function planHash(plan: { catalogId: number | null; steps: PushStep[] }): string {
     return createHash("sha256").update(JSON.stringify({ catalogId: plan.catalogId, steps: plan.steps })).digest("hex");
 }
 
@@ -262,7 +265,7 @@ async function createdSincePlan(client: SimproClient, plan: PushPlan, product: P
 }
 
 /** Sends the steps in order. Returns what was done; on failure, what was done before it too. */
-async function sendSteps(client: SimproClient, plan: PushPlan) {
+async function sendSteps(client: SimproClient, plan: { catalogId: number | null; steps: PushStep[] }) {
     const done: DoneStep[] = [];
     let catalogId = plan.catalogId;
     let newGroupId: number | null = null;
@@ -300,6 +303,9 @@ async function sendSteps(client: SimproClient, plan: PushPlan) {
                 case "set_custom_field":
                     await client.patch(`catalogs/${catalogId}/customFields/${step.fieldId}`, step.body);
                     break;
+                case "remove_vendor":
+                    await client.delete(`catalogs/${catalogId}/vendors/${step.vendorId}`);
+                    break;
             }
             done.push({ kind: step.kind, label: step.label, body, before: "before" in step ? step.before : undefined, result });
         }
@@ -317,6 +323,8 @@ export async function applyCatalogueItem(client: SimproClient, data: CatalogueDa
     if (signed.version !== 1) throw new PlanRefused("This plan was made by an older version of this server. Plan it again with plan_catalogue_item.");
     if (now > signed.expiresAt) throw new PlanRefused("This plan has expired. Plan it again with plan_catalogue_item.");
     if (signed.createdBy !== person) throw new PlanRefused("This plan was created by a different user.");
+
+    if ("removeVendor" in signed.source) return applyRemoval(client, data, signed.source, signed.planHash, person);
 
     // Planned again from scratch: anything different from what the user approved stops it.
     const { resolved, plan } = await planFor(client, data, signed.source, sydneyToday(new Date(now)));
@@ -363,4 +371,83 @@ export async function applyCatalogueItem(client: SimproClient, data: CatalogueDa
         };
     }
     return { outcome: plan.outcome, catalogId: result.catalogId, name: catalogueName(product), written, warnings: plan.warnings };
+}
+
+async function readItem(client: SimproClient, catalogId: number): Promise<SimproItem> {
+    try {
+        return await client.get<SimproItem>(`catalogs/${catalogId}`, { columns: ITEM_COLUMNS });
+    } catch (error) {
+        if (error instanceof SimproError && error.status === 404) throw new PlanRefused(`Catalogue item #${catalogId} doesn't exist. Find it with search_catalogue.`);
+        throw error;
+    }
+}
+
+async function removalPlan(client: SimproClient, source: RemovalSource) {
+    const { catalogId, vendorId, newDefaultVendorId } = source.removeVendor;
+    const item = await readItem(client, catalogId);
+    try {
+        return planVendorRemoval(item, vendorId, newDefaultVendorId ?? null);
+    } catch (error) {
+        if (error instanceof PushBlocked) throw new PlanRefused(error.message);
+        throw error;
+    }
+}
+
+export async function planSupplierRemoval(client: SimproClient, source: RemovalSource, person: string, secret: string, now = Date.now()) {
+    const plan = await removalPlan(client, source);
+    const signed: SignedCataloguePlan = {
+        kind: "catalogue", version: 1, planId: randomUUID(), source, planHash: planHash(plan), createdBy: person, expiresAt: now + PLAN_LIFETIME_MS,
+    };
+    return {
+        catalogId: plan.catalogId,
+        currentName: plan.currentName,
+        removing: plan.removing,
+        newDefault: plan.newDefault,
+        steps: plan.steps.map(stepView),
+        warnings: plan.warnings,
+        planToken: signToken(signed, secret),
+        expiresAt: new Date(signed.expiresAt).toISOString(),
+        note: "Nothing has been written. Show the user these steps and warnings, and call apply_catalogue_item only after they approve.",
+    };
+}
+
+async function applyRemoval(client: SimproClient, data: CatalogueData, source: RemovalSource, expectedHash: string, person: string) {
+    // Planned again from the item as it is now: anything different from what was approved stops it.
+    const plan = await removalPlan(client, source);
+    if (planHash(plan) !== expectedHash) {
+        throw new PlanRefused("The item's suppliers changed since this plan was made, so nothing was changed. "
+            + "Plan it again with plan_supplier_removal and show the user the new plan.");
+    }
+    const pushId = await data.logStart({
+        supplierProductId: null,
+        supplierId: null,
+        simproVendorId: plan.removing.vendorId,
+        brand: plan.manufacturer,
+        mpn: plan.partNo,
+        supplierSku: plan.removing.partNo,
+        priceExGst: plan.removing.price,
+        matchedBy: null,
+        simproCatalogId: plan.catalogId,
+        warnings: [`Remove supplier ${plan.removing.name} from the Simpro MCP`, ...plan.warnings],
+        pushedBy: person,
+    });
+    const result = await sendSteps(client, plan);
+    await data.logFinish(pushId, {
+        outcome: result.ok ? "vendor_removed" : "failed",
+        simproCatalogId: plan.catalogId,
+        changes: result.done,
+        error: result.ok ? null : result.error,
+    });
+    const written = result.done.map((step) => step.label);
+    if (!result.ok) {
+        return {
+            outcome: "failed",
+            catalogId: plan.catalogId,
+            error: result.error,
+            written,
+            notWritten: plan.steps.slice(result.done.length).map((step) => step.label),
+            note: `${result.done.length} of ${plan.steps.length} changes were made before it stopped. Planning again shows what is left.`,
+        };
+    }
+    return { outcome: "vendor_removed", catalogId: plan.catalogId, removed: plan.removing.name, newDefault: plan.newDefault?.name ?? null, written, warnings: plan.warnings };
 }

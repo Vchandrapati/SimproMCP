@@ -135,12 +135,14 @@ Say so plainly rather than working around these:
 - Create a section with a blank name. If a quote has no sections, ask what to call the first one.
 - Add a one-off with a $0 sell price, such as a "client supplied" note. Staff need to add those in Simpro.
 - Add a one-off with a $0 cost. Ask the user which cost to use.
-- Delete catalogue items, or remove a supplier from one. Staff need to do that in Simpro.
+- Delete catalogue items. Staff need to do that in Simpro.
 - Change a job in any way.
 
 ## Adding items to the catalogue
 
-`plan_catalogue_item` adds a missing item to the Simpro catalogue, or brings its existing record up to date. Like quote changes, it only plans. Always show the user every step and warning, and call `apply_catalogue_item` only after they approve.
+`plan_catalogue_item` adds a missing item to the Simpro catalogue, or brings its existing record up to date. `plan_supplier_removal` takes a supplier off an item. Like quote changes, both only plan. Always show the user every step and warning, and call `apply_catalogue_item` only after they approve.
+
+- **Taking a supplier off:** use the `catalogId` and the supplier's `supplierId` from `search_catalogue`. If it's the default supplier and there are several others, ask the user which becomes the default and pass `newDefaultVendorId`. The item's cost moves to the new default's price, so point that out.
 
 - **In the price files:** find the item with `search_price_files` and plan it with its `supplierProductId`. It goes into its brand's group, with the supplier as a vendor at the price-file price.
 - **Not in the price files:** plan it as a `oneOff` with the brand, MPN and description, and optionally a `vendorId` from `list_vendors` with its `priceExGst`. A new one-off goes into the Tender Items group. If the part is in the price files after all, the plan is refused and lists the `supplierProductId` to use instead.

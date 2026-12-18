@@ -3,7 +3,8 @@
 // the real permission boundary. Real deletes are deliberately absent: removing a
 // line sets its qty to 0, and the one DELETE allowed releases a lock. Jobs are read only. PUT on a line
 // list is absent too, because it can replace every line in a cost centre. Catalogue items can be
-// created and updated (and duplicates archived), but vendor links and items are never deleted.
+// created and updated (and duplicates archived), but never deleted. The only other DELETE removes a
+// supplier from a catalogue item, and only through an approved plan.
 
 const ID = "\\d+";
 const QUOTE = `quotes/${ID}`;
@@ -71,6 +72,7 @@ const RULES: Record<Method, string[]> = {
     ],
     DELETE: [
         `${QUOTE}/lock/`,
+        `${CATALOG}/vendors/${ID}`,
     ],
 };
 
